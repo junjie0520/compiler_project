@@ -1,0 +1,40 @@
+package impl;
+
+import java.util.*;
+
+/** 函数签名：生成 declare/define 头，C 生成 call 时查。 */
+public final class FunctionSig {
+    public final String name;
+    public final Type returnType;
+    public final List<Type> paramTypes;
+    public final List<String> paramNames;
+
+    public FunctionSig(String name, Type returnType,
+                       List<Type> paramTypes, List<String> paramNames) {
+        this.name = name;
+        this.returnType = returnType;
+        this.paramTypes = new ArrayList<>(paramTypes);
+        this.paramNames = new ArrayList<>(paramNames);
+    }
+
+    public String toDeclare() {
+        StringBuilder s = new StringBuilder("declare " + returnType.toLLVMString()
+                + " @" + name + "(");
+        for (int i = 0; i < paramTypes.size(); i++) {
+            if (i > 0) s.append(", ");
+            s.append(paramTypes.get(i).toLLVMString());
+        }
+        return s.append(")").toString();
+    }
+
+    /** 参数名在 define 头里用 %p0、%p1…；A 生成体时再 alloca/store。 */
+    public String toDefineHeader() {
+        StringBuilder s = new StringBuilder("define " + returnType.toLLVMString()
+                + " @" + name + "(");
+        for (int i = 0; i < paramTypes.size(); i++) {
+            if (i > 0) s.append(", ");
+            s.append(paramTypes.get(i).toLLVMString()).append(" %p").append(i);
+        }
+        return s.append(") {").toString();
+    }
+}
