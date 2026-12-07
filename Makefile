@@ -1,5 +1,5 @@
 # CS323 Project 5 — local and OJ builds. Requires ANTLR4 complete jar and JDK 17+.
-ANTLR_JAR ?= /usr/local/share/antlr/antlr.jar
+ANTLR_JAR ?= ./libs/antlr-4.13.2-complete.jar
 JAVA ?= java
 JAVAC ?= javac
 JAR ?= jar
