@@ -17,6 +17,9 @@ import java.util.*;
  */
 public class IRGenerator extends SplcBaseVisitor<Void> {
 
+    private record Value(Type type, String operand, boolean isAddress) {}
+    private record Address(Type type, String pointer) {}
+
     private final IRBuilder out = new IRBuilder();
     private final SymbolTable symbols = new SymbolTable();
     private final TempNamer names = new TempNamer();
@@ -160,10 +163,14 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         for (int i = 0; i < sig.paramTypes.size(); i++) {
             Type pt = sig.paramTypes.get(i);
             String p = "%p" + i;
-            String slot = names.newTemp();
-            out.emit(slot + " = alloca " + pt.toLLVMString());
-            out.emit("store " + pt.toLLVMString() + " " + p + ", ptr " + slot);
-            symbols.declare(new Symbol(sig.paramNames.get(i), pt, Symbol.Storage.PARAM, slot));
+            if (pt.isArray()) {
+                symbols.declare(new Symbol(sig.paramNames.get(i), pt, Symbol.Storage.PARAM, p));
+            } else {
+                String slot = names.newTemp();
+                out.emit(slot + " = alloca " + pt.toLLVMString());
+                out.emit("store " + pt.toLLVMString() + " " + p + ", ptr " + slot);
+                symbols.declare(new Symbol(sig.paramNames.get(i), pt, Symbol.Storage.PARAM, slot));
+            }
         }
 
         // 函数体（A 先只处理局部变量声明与块作用域；表达式/语句委托 B、C）
@@ -196,9 +203,11 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
 
         // 可选初始化：等 B 的 emitValue 就绪后接
         if (ctx.localVarDef().expression() != null) {
-            // TODO(B): 由 B 的 ExprGen.emitValue 生成右值并 store
-            // String val = exprGen.emitValue(ctx.localVarDef().expression());
-            // out.emit("store " + t.toLLVMString() + " " + val + ", ptr " + slot);
+            Value value = emitValue(ctx.localVarDef().expression());
+            requireSameType(t, value.type(), "initializer for " + name);
+            if (value.isAddress())
+                throw new IllegalStateException("array value cannot initialize " + name);
+            out.emit("store " + t.toLLVMString() + " " + value.operand() + ", ptr " + slot);
         }
         return null;
     }
@@ -224,24 +233,243 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
 
     @Override
     public Void visitExprStmt(Splc.ExprStmtContext ctx) {
-        // TODO(B/C): 表达式语句，求值即可
+        emitValue(ctx.expressionStatement().expression());
         return null;
     }
 
-    // ================= 表达式（B 接管前先占位） =================
-    @Override public Void visitNumberExpr(Splc.NumberExprContext ctx)  { /* TODO(B) */ return null; }
-    @Override public Void visitVarExpr(Splc.VarExprContext ctx)        { /* TODO(B) */ return null; }
-    @Override public Void visitParenExpr(Splc.ParenExprContext ctx)    { /* TODO(B) */ return null; }
-    @Override public Void visitCallExpr(Splc.CallExprContext ctx)      { /* TODO(B) */ return null; }
-    @Override public Void visitArrayIndexExpr(Splc.ArrayIndexExprContext ctx) { /* TODO(B) */ return null; }
-    @Override public Void visitMemberExpr(Splc.MemberExprContext ctx)  { /* TODO(B) */ return null; }
-    @Override public Void visitUnaryExpr(Splc.UnaryExprContext ctx)    { /* TODO(B) */ return null; }
-    @Override public Void visitMulDivModExpr(Splc.MulDivModExprContext ctx) { /* TODO(B) */ return null; }
-    @Override public Void visitAddSubExpr(Splc.AddSubExprContext ctx)  { /* TODO(B) */ return null; }
-    @Override public Void visitRelExpr(Splc.RelExprContext ctx)        { /* TODO(B) */ return null; }
-    @Override public Void visitEqExpr(Splc.EqExprContext ctx)          { /* TODO(B) */ return null; }
-    @Override public Void visitPowExpr(Splc.PowExprContext ctx)        { /* TODO(B) */ return null; }
-    @Override public Void visitAssignExpr(Splc.AssignExprContext ctx)  { /* TODO(B) */ return null; }
+    // ================= 表达式与左值地址 =================
+    private Value emitValue(Splc.ExpressionContext expression) {
+        if (expression instanceof Splc.NumberExprContext ctx)
+            return new Value(Type.intType(), ctx.Number().getText(), false);
+        if (expression instanceof Splc.VarExprContext ctx) {
+            Symbol symbol = lookupVariable(ctx.Identifier().getText());
+            if (symbol.type.isArray())
+                return new Value(symbol.type, symbol.llvmName, true);
+            return load(new Address(symbol.type, symbol.llvmName));
+        }
+        if (expression instanceof Splc.ParenExprContext ctx)
+            return emitValue(ctx.expression());
+        if (expression instanceof Splc.CallExprContext ctx)
+            return emitCall(ctx);
+        if (expression instanceof Splc.ArrayIndexExprContext
+                || expression instanceof Splc.MemberExprContext)
+            return load(emitAddress(expression));
+        if (expression instanceof Splc.UnaryExprContext ctx) {
+            Value operand = requireInt(emitValue(ctx.expression()), "unary operator");
+            return switch (ctx.op.getType()) {
+                case Splc.PLUS -> operand;
+                case Splc.MINUS -> {
+                    String result = names.newTemp();
+                    out.emit(result + " = sub i32 0, " + operand.operand());
+                    yield new Value(Type.intType(), result, false);
+                }
+                case Splc.NOT -> {
+                    String comparison = names.newTemp();
+                    out.emit(comparison + " = icmp eq i32 " + operand.operand() + ", 0");
+                    String result = names.newTemp();
+                    out.emit(result + " = zext i1 " + comparison + " to i32");
+                    yield new Value(Type.intType(), result, false);
+                }
+                default -> throw new IllegalStateException("unknown unary operator: " + ctx.op.getText());
+            };
+        }
+        if (expression instanceof Splc.MulDivModExprContext ctx) {
+            Value left = requireInt(emitValue(ctx.expression(0)), "binary operator");
+            Value right = requireInt(emitValue(ctx.expression(1)), "binary operator");
+            String instruction = switch (ctx.op.getType()) {
+                case Splc.MUL -> "mul";
+                case Splc.DIV -> "sdiv";
+                case Splc.MOD -> "srem";
+                default -> throw new IllegalStateException("unknown arithmetic operator: " + ctx.op.getText());
+            };
+            return emitBinaryInt(instruction, left, right);
+        }
+        if (expression instanceof Splc.AddSubExprContext ctx) {
+            Value left = requireInt(emitValue(ctx.expression(0)), "binary operator");
+            Value right = requireInt(emitValue(ctx.expression(1)), "binary operator");
+            return emitBinaryInt(ctx.op.getType() == Splc.PLUS ? "add" : "sub", left, right);
+        }
+        if (expression instanceof Splc.RelExprContext ctx)
+            return emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType());
+        if (expression instanceof Splc.EqExprContext ctx)
+            return emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType());
+        if (expression instanceof Splc.PowExprContext ctx) {
+            Value left = requireInt(emitValue(ctx.expression(0)), "power operator");
+            Value right = requireInt(emitValue(ctx.expression(1)), "power operator");
+            String result = names.newTemp();
+            out.emit(result + " = call i32 @__spl_pow(i32 " + left.operand()
+                    + ", i32 " + right.operand() + ")");
+            return new Value(Type.intType(), result, false);
+        }
+        if (expression instanceof Splc.AssignExprContext ctx) {
+            Address destination = emitAddress(ctx.expression(0));
+            if (destination.type().isArray())
+                throw new IllegalStateException("arrays cannot be assigned as whole values");
+            Value value = emitValue(ctx.expression(1));
+            requireSameType(destination.type(), value.type(), "assignment");
+            if (value.isAddress())
+                throw new IllegalStateException("cannot assign an array address as a value");
+            out.emit("store " + destination.type().toLLVMString() + " "
+                    + value.operand() + ", ptr " + destination.pointer());
+            return value;
+        }
+        if (expression instanceof Splc.AndExprContext || expression instanceof Splc.OrExprContext)
+            throw new IllegalStateException("&& and || must be emitted with short-circuit control flow");
+        throw new IllegalStateException("unsupported expression: " + expression.getText());
+    }
+
+    private Address emitAddress(Splc.ExpressionContext expression) {
+        if (expression instanceof Splc.ParenExprContext ctx)
+            return emitAddress(ctx.expression());
+        if (expression instanceof Splc.VarExprContext ctx) {
+            Symbol symbol = lookupVariable(ctx.Identifier().getText());
+            return new Address(symbol.type, symbol.llvmName);
+        }
+        if (expression instanceof Splc.ArrayIndexExprContext ctx) {
+            Address base = emitAddress(ctx.expression(0));
+            if (!base.type().isArray())
+                throw new IllegalStateException("subscripted expression is not an array");
+            Value index = requireInt(emitValue(ctx.expression(1)), "array index");
+            String pointer = names.newTemp();
+            out.emit(pointer + " = getelementptr inbounds " + base.type().toLLVMString()
+                    + ", ptr " + base.pointer() + ", i32 0, i32 " + index.operand());
+            return new Address(base.type().elementType(), pointer);
+        }
+        if (expression instanceof Splc.MemberExprContext ctx) {
+            Address base = emitAddress(ctx.expression());
+            if (!base.type().isStruct())
+                throw new IllegalStateException("member access requires a struct value");
+            String fieldName = ctx.Identifier().getText();
+            int index = base.type().fieldIndex(fieldName);
+            Type fieldType = base.type().fieldType(index);
+            String pointer = names.newTemp();
+            out.emit(pointer + " = getelementptr inbounds " + base.type().toLLVMString()
+                    + ", ptr " + base.pointer() + ", i32 0, i32 " + index);
+            return new Address(fieldType, pointer);
+        }
+        throw new IllegalStateException("expression is not assignable: " + expression.getText());
+    }
+
+    private Value emitCall(Splc.CallExprContext ctx) {
+        String name = ctx.Identifier().getText();
+        List<Splc.ExpressionContext> arguments = ctx.argumentList() == null
+                ? List.of() : ctx.argumentList().expression();
+        if (name.equals("read")) {
+            requireArity(name, arguments.size(), 0);
+            String result = names.newTemp();
+            out.emit(result + " = call i32 @read()");
+            return new Value(Type.intType(), result, false);
+        }
+        if (name.equals("write")) {
+            requireArity(name, arguments.size(), 1);
+            Value argument = requireInt(emitValue(arguments.get(0)), "write argument");
+            String result = names.newTemp();
+            out.emit(result + " = call i32 @write(i32 " + argument.operand() + ")");
+            return new Value(Type.intType(), result, false);
+        }
+
+        FunctionSig signature = symbols.lookupFunction(name);
+        if (signature == null)
+            throw new IllegalStateException("unknown function: " + name);
+        requireArity(name, arguments.size(), signature.paramTypes.size());
+        List<String> operands = new ArrayList<>();
+        for (int i = 0; i < arguments.size(); i++) {
+            Type parameterType = signature.paramTypes.get(i);
+            if (parameterType.isArray()) {
+                Address argument = emitAddress(arguments.get(i));
+                requireSameType(parameterType, argument.type(), "argument " + (i + 1) + " of " + name);
+                operands.add("ptr " + argument.pointer());
+            } else {
+                Value argument = emitValue(arguments.get(i));
+                requireSameType(parameterType, argument.type(), "argument " + (i + 1) + " of " + name);
+                if (argument.isAddress())
+                    throw new IllegalStateException("array passed to non-array parameter of " + name);
+                operands.add(parameterType.toLLVMString() + " " + argument.operand());
+            }
+        }
+        String result = names.newTemp();
+        out.emit(result + " = call " + signature.returnType.toLLVMString() + " @" + name
+                + "(" + String.join(", ", operands) + ")");
+        return new Value(signature.returnType, result, false);
+    }
+
+    private Value emitComparison(Splc.ExpressionContext leftExpression,
+                                 Splc.ExpressionContext rightExpression, int operator) {
+        Value left = emitValue(leftExpression);
+        Value right = emitValue(rightExpression);
+        requireSameType(left.type(), right.type(), "comparison");
+        if (!left.type().isInt() || left.isAddress() || right.isAddress())
+            throw new IllegalStateException("comparison operands must be integers");
+        String predicate = switch (operator) {
+            case Splc.LT -> "slt";
+            case Splc.LE -> "sle";
+            case Splc.GT -> "sgt";
+            case Splc.GE -> "sge";
+            case Splc.EQ -> "eq";
+            case Splc.NEQ -> "ne";
+            default -> throw new IllegalStateException("unknown comparison operator");
+        };
+        String comparison = names.newTemp();
+        out.emit(comparison + " = icmp " + predicate + " i32 "
+                + left.operand() + ", " + right.operand());
+        String result = names.newTemp();
+        out.emit(result + " = zext i1 " + comparison + " to i32");
+        return new Value(Type.intType(), result, false);
+    }
+
+    private Value emitBinaryInt(String instruction, Value left, Value right) {
+        String result = names.newTemp();
+        out.emit(result + " = " + instruction + " i32 "
+                + left.operand() + ", " + right.operand());
+        return new Value(Type.intType(), result, false);
+    }
+
+    private Value load(Address address) {
+        if (address.type().isArray())
+            return new Value(address.type(), address.pointer(), true);
+        String result = names.newTemp();
+        out.emit(result + " = load " + address.type().toLLVMString()
+                + ", ptr " + address.pointer());
+        return new Value(address.type(), result, false);
+    }
+
+    private Value requireInt(Value value, String context) {
+        if (!value.type().isInt() || value.isAddress())
+            throw new IllegalStateException(context + " requires an integer value");
+        return value;
+    }
+
+    private Symbol lookupVariable(String name) {
+        Symbol symbol = symbols.lookup(name);
+        if (symbol == null) throw new IllegalStateException("unknown variable: " + name);
+        return symbol;
+    }
+
+    private void requireSameType(Type expected, Type actual, String context) {
+        if (!expected.isSameAs(actual))
+            throw new IllegalStateException(context + " has type "
+                    + actual.toLLVMString() + ", expected " + expected.toLLVMString());
+    }
+
+    private void requireArity(String function, int actual, int expected) {
+        if (actual != expected)
+            throw new IllegalStateException(function + " expects " + expected
+                    + " arguments, got " + actual);
+    }
+
+    @Override public Void visitNumberExpr(Splc.NumberExprContext ctx)  { emitValue(ctx); return null; }
+    @Override public Void visitVarExpr(Splc.VarExprContext ctx)        { emitValue(ctx); return null; }
+    @Override public Void visitParenExpr(Splc.ParenExprContext ctx)    { emitValue(ctx); return null; }
+    @Override public Void visitCallExpr(Splc.CallExprContext ctx)      { emitValue(ctx); return null; }
+    @Override public Void visitArrayIndexExpr(Splc.ArrayIndexExprContext ctx) { emitValue(ctx); return null; }
+    @Override public Void visitMemberExpr(Splc.MemberExprContext ctx)  { emitValue(ctx); return null; }
+    @Override public Void visitUnaryExpr(Splc.UnaryExprContext ctx)    { emitValue(ctx); return null; }
+    @Override public Void visitMulDivModExpr(Splc.MulDivModExprContext ctx) { emitValue(ctx); return null; }
+    @Override public Void visitAddSubExpr(Splc.AddSubExprContext ctx)  { emitValue(ctx); return null; }
+    @Override public Void visitRelExpr(Splc.RelExprContext ctx)        { emitValue(ctx); return null; }
+    @Override public Void visitEqExpr(Splc.EqExprContext ctx)          { emitValue(ctx); return null; }
+    @Override public Void visitPowExpr(Splc.PowExprContext ctx)        { emitValue(ctx); return null; }
+    @Override public Void visitAssignExpr(Splc.AssignExprContext ctx)  { emitValue(ctx); return null; }
     @Override public Void visitAndExpr(Splc.AndExprContext ctx)        { /* TODO(C) 短路 */ return null; }
     @Override public Void visitOrExpr(Splc.OrExprContext ctx)          { /* TODO(C) 短路 */ return null; }
 }

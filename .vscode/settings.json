@@ -12,7 +12,7 @@
     "cmake.configureArgs": [
     "-DCMAKE_TOOLCHAIN_FILE=C:/vcpkg/scripts/buildsystems/vcpkg.cmake"
     ],
-    "java.project.sourcePaths": ["src/main/java"],
+    "java.project.sourcePaths": ["src/main/java", "target/generated"],
     "java.project.referencedLibraries": [
         "libs/**/*.jar"
     ],

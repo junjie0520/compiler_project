@@ -22,7 +22,7 @@ public final class FunctionSig {
                 + " @" + name + "(");
         for (int i = 0; i < paramTypes.size(); i++) {
             if (i > 0) s.append(", ");
-            s.append(paramTypes.get(i).toLLVMString());
+            s.append(llvmParameterType(paramTypes.get(i)));
         }
         return s.append(")").toString();
     }
@@ -33,8 +33,12 @@ public final class FunctionSig {
                 + " @" + name + "(");
         for (int i = 0; i < paramTypes.size(); i++) {
             if (i > 0) s.append(", ");
-            s.append(paramTypes.get(i).toLLVMString()).append(" %p").append(i);
+            s.append(llvmParameterType(paramTypes.get(i))).append(" %p").append(i);
         }
         return s.append(") {").toString();
+    }
+
+    private String llvmParameterType(Type type) {
+        return type.isArray() ? "ptr" : type.toLLVMString();
     }
 }

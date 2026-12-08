@@ -33,9 +33,9 @@ help:
 generate:
 	@test -f "$(ANTLR_JAR)" || { echo 'ERROR: ANTLR_JAR not found: $(ANTLR_JAR)' >&2; exit 2; }
 	rm -rf target/generated target/classes
-	mkdir -p target/generated target/classes
-	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -package generated -o target/generated SplLexer.g4
-	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -visitor -no-listener -package generated -lib target/generated -o target/generated Splc.g4
+	mkdir -p target/generated/generated target/classes
+	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -package generated -o target/generated/generated SplLexer.g4
+	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -visitor -no-listener -package generated -lib target/generated/generated -o target/generated/generated Splc.g4
 
 build: generate
 	$(JAVAC) $(JAVAC_JVM_OPTS) --release 17 -encoding UTF-8 -cp "$(ANTLR_JAR)" -d target/classes $$(find src/main/java target/generated -name '*.java' -type f)
