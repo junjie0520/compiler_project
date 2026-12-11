@@ -17,8 +17,9 @@ import java.util.*;
  */
 public class IRGenerator extends SplcBaseVisitor<Void> {
 
-    private record Value(Type type, String operand, boolean isAddress) {}
-    private record Address(Type type, String pointer) {}
+    private enum ResultKind { VALUE, ADDRESS }
+
+    private record Value(Type type, String operand, ResultKind kind) {}
 
     private final IRBuilder out = new IRBuilder();
     private final SymbolTable symbols = new SymbolTable();
@@ -201,7 +202,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         if (ctx.localVarDef().expression() != null) {
             Value value = emitValue(ctx.localVarDef().expression());
             requireSameType(t, value.type(), "initializer for " + name);
-            if (value.isAddress())
+            if (value.kind() == ResultKind.ADDRESS)
                 throw new IllegalStateException("array value cannot initialize " + name);
             out.emit("store " + t.toLLVMString() + " " + value.operand() + ", ptr " + slot);
         }
@@ -236,12 +237,12 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     // ================= 表达式与左值地址 =================
     private Value emitValue(Splc.ExpressionContext expression) {
         if (expression instanceof Splc.NumberExprContext ctx)
-            return new Value(Type.intType(), ctx.Number().getText(), false);
+            return new Value(Type.intType(), ctx.Number().getText(), ResultKind.VALUE);
         if (expression instanceof Splc.VarExprContext ctx) {
             Symbol symbol = lookupVariable(ctx.Identifier().getText());
             if (symbol.type.isArray())
-                return new Value(symbol.type, symbol.llvmName, true);
-            return load(new Address(symbol.type, symbol.llvmName));
+                return new Value(symbol.type, symbol.llvmName, ResultKind.ADDRESS);
+            return load(new Value(symbol.type, symbol.llvmName, ResultKind.ADDRESS));
         }
         if (expression instanceof Splc.ParenExprContext ctx)
             return emitValue(ctx.expression());
@@ -257,14 +258,14 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
                 case Splc.MINUS -> {
                     String result = names.newTemp();
                     out.emit(result + " = sub i32 0, " + operand.operand());
-                    yield new Value(Type.intType(), result, false);
+                    yield new Value(Type.intType(), result, ResultKind.VALUE);
                 }
                 case Splc.NOT -> {
                     String comparison = names.newTemp();
                     out.emit(comparison + " = icmp eq i32 " + operand.operand() + ", 0");
                     String result = names.newTemp();
                     out.emit(result + " = zext i1 " + comparison + " to i32");
-                    yield new Value(Type.intType(), result, false);
+                    yield new Value(Type.intType(), result, ResultKind.VALUE);
                 }
                 default -> throw new IllegalStateException("unknown unary operator: " + ctx.op.getText());
             };
@@ -295,18 +296,18 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             String result = names.newTemp();
             out.emit(result + " = call i32 @__spl_pow(i32 " + left.operand()
                     + ", i32 " + right.operand() + ")");
-            return new Value(Type.intType(), result, false);
+            return new Value(Type.intType(), result, ResultKind.VALUE);
         }
         if (expression instanceof Splc.AssignExprContext ctx) {
-            Address destination = emitAddress(ctx.expression(0));
+            Value destination = emitAddress(ctx.expression(0));
             if (destination.type().isArray())
                 throw new IllegalStateException("arrays cannot be assigned as whole values");
             Value value = emitValue(ctx.expression(1));
             requireSameType(destination.type(), value.type(), "assignment");
-            if (value.isAddress())
+            if (value.kind() == ResultKind.ADDRESS)
                 throw new IllegalStateException("cannot assign an array address as a value");
             out.emit("store " + destination.type().toLLVMString() + " "
-                    + value.operand() + ", ptr " + destination.pointer());
+                    + value.operand() + ", ptr " + destination.operand());
             return value;
         }
         if (expression instanceof Splc.AndExprContext || expression instanceof Splc.OrExprContext)
@@ -314,25 +315,25 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         throw new IllegalStateException("unsupported expression: " + expression.getText());
     }
 
-    private Address emitAddress(Splc.ExpressionContext expression) {
+    private Value emitAddress(Splc.ExpressionContext expression) {
         if (expression instanceof Splc.ParenExprContext ctx)
             return emitAddress(ctx.expression());
         if (expression instanceof Splc.VarExprContext ctx) {
             Symbol symbol = lookupVariable(ctx.Identifier().getText());
-            return new Address(symbol.type, symbol.llvmName);
+            return new Value(symbol.type, symbol.llvmName, ResultKind.ADDRESS);
         }
         if (expression instanceof Splc.ArrayIndexExprContext ctx) {
-            Address base = emitAddress(ctx.expression(0));
+            Value base = emitAddress(ctx.expression(0));
             if (!base.type().isArray())
                 throw new IllegalStateException("subscripted expression is not an array");
             Value index = requireInt(emitValue(ctx.expression(1)), "array index");
             String pointer = names.newTemp();
             out.emit(pointer + " = getelementptr inbounds " + base.type().toLLVMString()
-                    + ", ptr " + base.pointer() + ", i32 0, i32 " + index.operand());
-            return new Address(base.type().elementType(), pointer);
+                    + ", ptr " + base.operand() + ", i32 0, i32 " + index.operand());
+            return new Value(base.type().elementType(), pointer, ResultKind.ADDRESS);
         }
         if (expression instanceof Splc.MemberExprContext ctx) {
-            Address base = emitAddress(ctx.expression());
+            Value base = emitAddress(ctx.expression());
             if (!base.type().isStruct())
                 throw new IllegalStateException("member access requires a struct value");
             String fieldName = ctx.Identifier().getText();
@@ -340,8 +341,8 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             Type fieldType = base.type().fieldType(index);
             String pointer = names.newTemp();
             out.emit(pointer + " = getelementptr inbounds " + base.type().toLLVMString()
-                    + ", ptr " + base.pointer() + ", i32 0, i32 " + index);
-            return new Address(fieldType, pointer);
+                    + ", ptr " + base.operand() + ", i32 0, i32 " + index);
+            return new Value(fieldType, pointer, ResultKind.ADDRESS);
         }
         throw new IllegalStateException("expression is not assignable: " + expression.getText());
     }
@@ -354,14 +355,14 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             requireArity(name, arguments.size(), 0);
             String result = names.newTemp();
             out.emit(result + " = call i32 @read()");
-            return new Value(Type.intType(), result, false);
+            return new Value(Type.intType(), result, ResultKind.VALUE);
         }
         if (name.equals("write")) {
             requireArity(name, arguments.size(), 1);
             Value argument = requireInt(emitValue(arguments.get(0)), "write argument");
             String result = names.newTemp();
             out.emit(result + " = call i32 @write(i32 " + argument.operand() + ")");
-            return new Value(Type.intType(), result, false);
+            return new Value(Type.intType(), result, ResultKind.VALUE);
         }
 
         FunctionSig signature = symbols.lookupFunction(name);
@@ -372,9 +373,9 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         for (int i = 0; i < arguments.size(); i++) {
             Type parameterType = signature.paramTypes.get(i);
             if (parameterType.isArray()) {
-                Address argument = emitAddress(arguments.get(i));
+                Value argument = emitAddress(arguments.get(i));
                 requireSameType(parameterType, argument.type(), "argument " + (i + 1) + " of " + name);
-                operands.add("ptr " + argument.pointer());
+                operands.add("ptr " + argument.operand());
             } else {
                 Value argument = emitValue(arguments.get(i));
                 requireSameType(parameterType, argument.type(), "argument " + (i + 1) + " of " + name);
@@ -384,7 +385,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         String result = names.newTemp();
         out.emit(result + " = call " + signature.returnType.toLLVMString() + " @" + name
                 + "(" + String.join(", ", operands) + ")");
-        return new Value(signature.returnType, result, false);
+        return new Value(signature.returnType, result, ResultKind.VALUE);
     }
 
     private Value emitComparison(Splc.ExpressionContext leftExpression,
@@ -392,7 +393,8 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         Value left = emitValue(leftExpression);
         Value right = emitValue(rightExpression);
         requireSameType(left.type(), right.type(), "comparison");
-        if (!left.type().isInt() || left.isAddress() || right.isAddress())
+        if (!left.type().isInt() || left.kind() == ResultKind.ADDRESS
+                || right.kind() == ResultKind.ADDRESS)
             throw new IllegalStateException("comparison operands must be integers");
         String predicate = switch (operator) {
             case Splc.LT -> "slt";
@@ -408,27 +410,27 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
                 + left.operand() + ", " + right.operand());
         String result = names.newTemp();
         out.emit(result + " = zext i1 " + comparison + " to i32");
-        return new Value(Type.intType(), result, false);
+        return new Value(Type.intType(), result, ResultKind.VALUE);
     }
 
     private Value emitBinaryInt(String instruction, Value left, Value right) {
         String result = names.newTemp();
         out.emit(result + " = " + instruction + " i32 "
                 + left.operand() + ", " + right.operand());
-        return new Value(Type.intType(), result, false);
+        return new Value(Type.intType(), result, ResultKind.VALUE);
     }
 
-    private Value load(Address address) {
+    private Value load(Value address) {
         if (address.type().isArray())
-            return new Value(address.type(), address.pointer(), true);
+            return new Value(address.type(), address.operand(), ResultKind.ADDRESS);
         String result = names.newTemp();
         out.emit(result + " = load " + address.type().toLLVMString()
-                + ", ptr " + address.pointer());
-        return new Value(address.type(), result, false);
+                + ", ptr " + address.operand());
+        return new Value(address.type(), result, ResultKind.VALUE);
     }
 
     private Value requireInt(Value value, String context) {
-        if (!value.type().isInt() || value.isAddress())
+        if (!value.type().isInt() || value.kind() == ResultKind.ADDRESS)
             throw new IllegalStateException(context + " requires an integer value");
         return value;
     }
