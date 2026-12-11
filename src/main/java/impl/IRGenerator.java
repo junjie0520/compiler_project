@@ -30,10 +30,6 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     private final List<Splc.GlobalVarDeclContext> globalVars = new ArrayList<>();
     private final List<Splc.FunctionDeclContext> functions = new ArrayList<>();
 
-    // B、C 就绪后在这里挂接（先留 null 保护）
-    // private ExprGen exprGen;
-    // private StmtGen stmtGen;
-
     /** 固定框架唯一接口。 */
     public String generate(Splc.ProgramContext tree) {
         // 1. 第一遍：收集声明、登记函数签名
@@ -382,8 +378,6 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             } else {
                 Value argument = emitValue(arguments.get(i));
                 requireSameType(parameterType, argument.type(), "argument " + (i + 1) + " of " + name);
-                if (argument.isAddress())
-                    throw new IllegalStateException("array passed to non-array parameter of " + name);
                 operands.add(parameterType.toLLVMString() + " " + argument.operand());
             }
         }
