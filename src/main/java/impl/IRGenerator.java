@@ -5,15 +5,14 @@ import generated.SplcBaseVisitor;
 import java.util.*;
 
 /**
- * A 负责的模块级代码生成：
+ * 模块级代码生成入口（A）：
  *  - 模块头 + Runtime declare
  *  - 结构体类型（按依赖顺序）
  *  - 全局变量
  *  - 函数签名预登记（支持递归/前向调用）
  *  - 函数入口参数 alloca/store、局部变量 alloca、块作用域
  *
- * 表达式与语句的具体生成由 B 的 ExprGen、C 的 StmtGen 接管；
- * 本类保留 visitXxxExpr / visitXxxStmt 的挂接点。
+ * 表达式生成（B）与语句控制流（C）均在本类内实现，共享 out / symbols / names。
  */
 public class IRGenerator extends SplcBaseVisitor<Void> {
 
@@ -24,6 +23,14 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     private final IRBuilder out = new IRBuilder();
     private final SymbolTable symbols = new SymbolTable();
     private final TempNamer names = new TempNamer();
+
+    // ===== C：基本块与函数上下文状态 =====
+    /** 当前基本块标签（不带 %），供 phi 引用前驱块。 */
+    private String currentBlock = "entry";
+    /** 当前基本块是否已被 ret/br 终结。 */
+    private boolean terminated = false;
+    /** 当前函数返回类型（return 类型检查用）。 */
+    private Type currentReturnType = Type.intType();
 
     // 第一遍扫描结果
     private final Map<String, Splc.StructDeclContext> structDecls = new LinkedHashMap<>();
@@ -151,7 +158,8 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         if (sig == null) throw new IllegalStateException("missing function sig: " + fname);
 
         out.emitRaw(sig.toDefineHeader());   // define i32 @fact(i32 %p0) {
-        out.emitLabel("entry");
+        beginBlock("entry");                 // C：进入函数入口块，重置终结状态
+        currentReturnType = sig.returnType;
 
         symbols.resetFunctionScopes();
         names.reset();
@@ -170,11 +178,14 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             }
         }
 
-        // 函数体（A 先只处理局部变量声明与块作用域；表达式/语句委托 B、C）
+        // 函数体（局部变量声明与块作用域由 A 处理；表达式/语句由 B、C 处理）
         visit(fd.block());
 
-        // 兜底 ret（SPL 函数体应都有 return；C 实现 return 后可移除或保留为不可达）
-        out.emit("ret i32 0");
+        // C：所有路径都已 return 时不再追加；否则补兜底返回，保证块有终结指令
+        if (!terminated) {
+            out.emit("ret " + sig.returnType.toLLVMString()
+                    + (sig.returnType.isInt() ? " 0" : " zeroinitializer"));
+        }
         out.emitRaw("}");
         out.emitRaw("");
         return null;
@@ -183,6 +194,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     // ================= 块与局部变量（A 负责） =================
     @Override
     public Void visitBlockStmt(Splc.BlockStmtContext ctx) {
+        ensureOpenBlock(); // C：前一条语句已终结时，为后续语句开不可达块
         symbols.enterScope();
         visit(ctx.block());
         symbols.exitScope();
@@ -191,6 +203,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
 
     @Override
     public Void visitLocalVarStmt(Splc.LocalVarStmtContext ctx) {
+        ensureOpenBlock();
         Splc.VariableDeclContext v = ctx.localVarDef().variableDecl();
         Type t = resolveVariableDeclType(v);
         String name = v.Identifier().getText();
@@ -209,29 +222,137 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return null;
     }
 
-    // ================= 语句分派（C 接管前先占位） =================
+    // ================= 语句与控制流（C 负责） =================
     @Override
     public Void visitIfStmt(Splc.IfStmtContext ctx) {
-        // TODO(C): stmtGen.emitIf(ctx);
+        ensureOpenBlock();
+        String condition = emitCondition(ctx.ifStatement().expression(), "if condition");
+        String thenLabel = names.newBlock();
+        String mergeLabel = names.newBlock();
+        boolean hasElse = ctx.ifStatement().block().size() > 1;
+        String elseLabel = hasElse ? names.newBlock() : mergeLabel;
+
+        branchCond(condition, thenLabel, elseLabel);
+
+        beginBlock(thenLabel);
+        emitScopedBlock(ctx.ifStatement().block(0));
+        branchIfOpen(mergeLabel);
+
+        if (hasElse) {
+            beginBlock(elseLabel);
+            emitScopedBlock(ctx.ifStatement().block(1));
+            branchIfOpen(mergeLabel);
+        }
+
+        // 两条分支都 return 时该块无前驱但依旧合法：后续语句或兜底 ret 负责终结
+        beginBlock(mergeLabel);
         return null;
     }
 
     @Override
     public Void visitWhileStmt(Splc.WhileStmtContext ctx) {
-        // TODO(C): stmtGen.emitWhile(ctx);
+        ensureOpenBlock();
+        String condLabel = names.newBlock();
+        String bodyLabel = names.newBlock();
+        String exitLabel = names.newBlock();
+
+        branchIfOpen(condLabel);
+
+        beginBlock(condLabel);
+        String condition = emitCondition(ctx.whileStatement().expression(), "while condition");
+        branchCond(condition, bodyLabel, exitLabel);
+
+        beginBlock(bodyLabel);
+        emitScopedBlock(ctx.whileStatement().block());
+        branchIfOpen(condLabel);
+
+        beginBlock(exitLabel);
         return null;
     }
 
     @Override
     public Void visitReturnStmt(Splc.ReturnStmtContext ctx) {
-        // TODO(C): stmtGen.emitReturn(ctx);
+        ensureOpenBlock();
+        Value value = emitValue(ctx.returnStatement().expression());
+        requireSameType(currentReturnType, value.type(), "return value");
+        if (value.kind() == ResultKind.ADDRESS)
+            throw new IllegalStateException("cannot return an array");
+        out.emit("ret " + currentReturnType.toLLVMString() + " " + value.operand());
+        terminated = true;
         return null;
     }
 
     @Override
     public Void visitExprStmt(Splc.ExprStmtContext ctx) {
+        ensureOpenBlock();
         emitValue(ctx.expressionStatement().expression());
         return null;
+    }
+
+    // ================= C：基本块与控制流工具 =================
+    /** 发射块标签并开始一个新的开放基本块。 */
+    private void beginBlock(String label) {
+        out.emitLabel(label);
+        currentBlock = label;
+        terminated = false;
+    }
+
+    /** 当前块若尚未终结，补一条到 target 的无条件跳转。 */
+    private void branchIfOpen(String target) {
+        if (!terminated) {
+            out.emit("br label %" + target);
+            terminated = true;
+        }
+    }
+
+    /** 发射条件跳转并终结当前块。 */
+    private void branchCond(String condition, String ifTrue, String ifFalse) {
+        out.emit("br i1 " + condition + ", label %" + ifTrue + ", label %" + ifFalse);
+        terminated = true;
+    }
+
+    /** 前一条语句已终结当前块时，为后续死代码开一个不可达块，保持 IR 合法。 */
+    private void ensureOpenBlock() {
+        if (terminated) beginBlock(names.newBlock());
+    }
+
+    /** 求值 SPL 条件：非零为真，返回 i1 操作数。 */
+    private String emitCondition(Splc.ExpressionContext expression, String context) {
+        Value value = requireInt(emitValue(expression), context);
+        String bit = names.newTemp();
+        out.emit(bit + " = icmp ne i32 " + value.operand() + ", 0");
+        return bit;
+    }
+
+    /** 以独立词法作用域生成 if/while 的语句体块。 */
+    private void emitScopedBlock(Splc.BlockContext block) {
+        symbols.enterScope();
+        visit(block);
+        symbols.exitScope();
+    }
+
+    /** && / || 短路求值：and=true 时左假短路为 0，否则左真短路为 1。 */
+    private Value emitShortCircuit(Splc.ExpressionContext leftExpression,
+                                   Splc.ExpressionContext rightExpression, boolean isAnd) {
+        String condition = emitCondition(leftExpression, "logical operand");
+        String shortEdge = currentBlock;
+        String rhsLabel = names.newBlock();
+        String mergeLabel = names.newBlock();
+        if (isAnd) branchCond(condition, rhsLabel, mergeLabel);
+        else       branchCond(condition, mergeLabel, rhsLabel);
+
+        beginBlock(rhsLabel);
+        String rhsCondition = emitCondition(rightExpression, "logical operand");
+        String rhsValue = names.newTemp();
+        out.emit(rhsValue + " = zext i1 " + rhsCondition + " to i32");
+        String rhsEdge = currentBlock;
+        branchIfOpen(mergeLabel);
+
+        beginBlock(mergeLabel);
+        String result = names.newTemp();
+        out.emit(result + " = phi i32 [ " + (isAnd ? "0" : "1") + ", %" + shortEdge
+                + " ], [ " + rhsValue + ", %" + rhsEdge + " ]");
+        return new Value(Type.intType(), result, ResultKind.VALUE);
     }
 
     // ================= 表达式与左值地址 =================
@@ -310,8 +431,10 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
                     + value.operand() + ", ptr " + destination.operand());
             return value;
         }
-        if (expression instanceof Splc.AndExprContext || expression instanceof Splc.OrExprContext)
-            throw new IllegalStateException("&& and || must be emitted with short-circuit control flow");
+        if (expression instanceof Splc.AndExprContext ctx)
+            return emitShortCircuit(ctx.expression(0), ctx.expression(1), true);
+        if (expression instanceof Splc.OrExprContext ctx)
+            return emitShortCircuit(ctx.expression(0), ctx.expression(1), false);
         throw new IllegalStateException("unsupported expression: " + expression.getText());
     }
 
@@ -466,6 +589,6 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     @Override public Void visitEqExpr(Splc.EqExprContext ctx)          { emitValue(ctx); return null; }
     @Override public Void visitPowExpr(Splc.PowExprContext ctx)        { emitValue(ctx); return null; }
     @Override public Void visitAssignExpr(Splc.AssignExprContext ctx)  { emitValue(ctx); return null; }
-    @Override public Void visitAndExpr(Splc.AndExprContext ctx)        { /* TODO(C) 短路 */ return null; }
-    @Override public Void visitOrExpr(Splc.OrExprContext ctx)          { /* TODO(C) 短路 */ return null; }
+    @Override public Void visitAndExpr(Splc.AndExprContext ctx)        { emitValue(ctx); return null; }
+    @Override public Void visitOrExpr(Splc.OrExprContext ctx)          { emitValue(ctx); return null; }
 }

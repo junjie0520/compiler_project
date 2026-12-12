@@ -1,0 +1,30 @@
+// C 自测：循环体内提前 return、if 两分支都 return、其后的不可达代码
+int smallestDivisor(int n) {
+    int i;
+    i = 2;
+    while (i < n) {
+        if (n % i == 0) {
+            return i;
+        }
+        i = i + 1;
+    }
+    return 0;
+}
+
+int sign(int n) {
+    if (n < 0) {
+        return 0 - 1;
+    } else {
+        return 1;
+    }
+    n = n + 1;    // 不可达：生成于无前驱块
+    return n;
+}
+
+int main0() {
+    int n;
+    n = read();
+    write(smallestDivisor(n));
+    write(sign(n));
+    return 0;
+}
