@@ -2,7 +2,7 @@ package impl;
 
 import java.util.*;
 
-/** 函数签名：生成 declare/define 头，C 生成 call 时查。 */
+/** SPL function signature: builds declare/define headers and is used for call checking. */
 public final class FunctionSig {
     public final String name;
     public final Type returnType;
@@ -27,7 +27,7 @@ public final class FunctionSig {
         return s.append(")").toString();
     }
 
-    /** 参数名在 define 头里用 %p0、%p1…；A 生成体时再 alloca/store。 */
+    /** Parameters are named %p0, %p1... in the define header, then copied into allocas. */
     public String toDefineHeader() {
         StringBuilder s = new StringBuilder("define " + returnType.toLLVMString()
                 + " @" + name + "(");

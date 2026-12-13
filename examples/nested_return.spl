@@ -1,4 +1,4 @@
-// C 自测：循环体内提前 return、if 两分支都 return、其后的不可达代码
+// early return inside a while loop, both branches returning, and dead code after an if
 int smallestDivisor(int n) {
     int i;
     i = 2;
@@ -17,7 +17,7 @@ int sign(int n) {
     } else {
         return 1;
     }
-    n = n + 1;    // 不可达：生成于无前驱块
+    n = n + 1;    // unreachable: emitted into a block with no predecessors
     return n;
 }
 

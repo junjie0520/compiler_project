@@ -3,7 +3,7 @@ options { tokenVocab=SplLexer; }
 
 program: globalDef* EOF;
 
-globalDef
+globalDef        
  : structDef      # StructDecl
  | functionDef    # FunctionDecl
  | globalVarDef   # GlobalVarDecl

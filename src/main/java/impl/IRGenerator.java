@@ -5,14 +5,8 @@ import generated.SplcBaseVisitor;
 import java.util.*;
 
 /**
- * 模块级代码生成入口（A）：
- *  - 模块头 + Runtime declare
- *  - 结构体类型（按依赖顺序）
- *  - 全局变量
- *  - 函数签名预登记（支持递归/前向调用）
- *  - 函数入口参数 alloca/store、局部变量 alloca、块作用域
- *
- * 表达式生成（B）与语句控制流（C）均在本类内实现，共享 out / symbols / names。
+ * Walks the SPL parse tree and emits one complete LLVM IR module:
+ * struct types, globals and function signatures first, then function bodies.
  */
 public class IRGenerator extends SplcBaseVisitor<Void> {
 
@@ -24,41 +18,38 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
     private final SymbolTable symbols = new SymbolTable();
     private final TempNamer names = new TempNamer();
 
-    // ===== C：基本块与函数上下文状态 =====
-    /** 当前基本块标签（不带 %），供 phi 引用前驱块。 */
-    private String currentBlock = "entry";
-    /** 当前基本块是否已被 ret/br 终结。 */
-    private boolean terminated = false;
-    /** 当前函数返回类型（return 类型检查用）。 */
+    // state of the function currently being emitted
+    private String currentBlock = "entry";        // label of the open block, no '%'
+    private boolean terminated = false;           // current block already ends in ret/br
     private Type currentReturnType = Type.intType();
 
-    // 第一遍扫描结果
+    // filled by the declaration pass
     private final Map<String, Splc.StructDeclContext> structDecls = new LinkedHashMap<>();
     private final Map<String, Type> structTypes = new LinkedHashMap<>();
     private final List<Splc.GlobalVarDeclContext> globalVars = new ArrayList<>();
     private final List<Splc.FunctionDeclContext> functions = new ArrayList<>();
 
-    /** 固定框架唯一接口。 */
+    /** Framework entry point: returns the complete module text. */
     public String generate(Splc.ProgramContext tree) {
-        // 1. 第一遍：收集声明、登记函数签名
+        // pass 1: collect declarations and register function signatures
         collectGlobals(tree);
 
-        // 2. 模块头 + Runtime declare
+        // module header and runtime declarations
         out.emitRuntimeDeclares();
 
-        // 3. 结构体类型（先解析再输出）
+        // struct types, resolved on demand
         emitStructTypes();
 
-        // 4. 全局变量
+        // global variables
         for (Splc.GlobalVarDeclContext g : globalVars) emitGlobalVar(g);
 
-        // 5. 函数定义
+        // function bodies
         for (Splc.FunctionDeclContext f : functions) visitFunctionDecl(f);
 
         return out.finish();
     }
 
-    // ================= 第一遍扫描 =================
+    // declaration pass
     private void collectGlobals(Splc.ProgramContext tree) {
         for (Splc.GlobalDefContext g : tree.globalDef()) {
             if (g instanceof Splc.StructDeclContext s) {
@@ -69,10 +60,10 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
                 functions.add(f);
             }
         }
-        // 先占位，emitStructTypes 里递归解析
+        // placeholders, resolved recursively in emitStructTypes
         for (String name : structDecls.keySet()) structTypes.put(name, null);
 
-        // 登记所有函数签名（支持递归、前向调用）
+        // register signatures up front so recursion and forward calls work
         for (Splc.FunctionDeclContext f : functions) {
             Splc.FunctionDefContext fd = f.functionDef();
             Type ret = resolveType(fd.type());
@@ -88,7 +79,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         }
     }
 
-    // ================= 类型解析 =================
+    // type resolution
     private Type resolveType(Splc.TypeContext t) {
         if (t.INT() != null) return Type.intType();
         return structType(t.Identifier().getText());
@@ -100,7 +91,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return resolveStruct(name, new HashSet<>());
     }
 
-    /** variableDecl: type Identifier arrayDimension*，维度从右往左包。 */
+    /** Dimensions wrap right to left: int a[2][3] is [2 x [3 x i32]]. */
     private Type resolveVariableDeclType(Splc.VariableDeclContext v) {
         Type base = resolveType(v.type());
         List<Splc.ArrayDimensionContext> dims = v.arrayDimension();
@@ -111,7 +102,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return base;
     }
 
-    // ================= 结构体类型 =================
+    // struct types
     private void emitStructTypes() {
         for (String name : structDecls.keySet()) resolveStruct(name, new HashSet<>());
         for (var e : structTypes.entrySet()) {
@@ -131,7 +122,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         for (Splc.FieldDefContext f : s.structDef().fieldDef()) {
             Splc.VariableDeclContext v = f.variableDecl();
             fnames.add(v.Identifier().getText());
-            // 字段类型可能引用尚未解析的 struct，递归会处理
+            // a field type may reference a struct not resolved yet; recursion handles it
             ftypes.add(resolveVariableDeclType(v));
         }
         Type t = Type.structType(name, fnames, ftypes);
@@ -140,7 +131,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return t;
     }
 
-    // ================= 全局变量 =================
+    // global variables
     private void emitGlobalVar(Splc.GlobalVarDeclContext g) {
         Splc.VariableDeclContext v = g.globalVarDef().variableDecl();
         Type t = resolveVariableDeclType(v);
@@ -149,7 +140,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         symbols.declareGlobal(new Symbol(name, t, Symbol.Storage.GLOBAL, "@" + name));
     }
 
-    // ================= 函数定义 =================
+    // function definitions
     @Override
     public Void visitFunctionDecl(Splc.FunctionDeclContext ctx) {
         Splc.FunctionDefContext fd = ctx.functionDef();
@@ -158,13 +149,13 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         if (sig == null) throw new IllegalStateException("missing function sig: " + fname);
 
         out.emitRaw(sig.toDefineHeader());   // define i32 @fact(i32 %p0) {
-        beginBlock("entry");                 // C：进入函数入口块，重置终结状态
+        beginBlock("entry");
         currentReturnType = sig.returnType;
 
         symbols.resetFunctionScopes();
         names.reset();
 
-        // 参数：alloca + store，登记为 PARAM
+        // parameters: alloca, store the incoming value and register
         for (int i = 0; i < sig.paramTypes.size(); i++) {
             Type pt = sig.paramTypes.get(i);
             String p = "%p" + i;
@@ -178,10 +169,10 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             }
         }
 
-        // 函数体（局部变量声明与块作用域由 A 处理；表达式/语句由 B、C 处理）
+        // function body
         visit(fd.block());
 
-        // C：所有路径都已 return 时不再追加；否则补兜底返回，保证块有终结指令
+        // only add a fallback return if the last block is still open
         if (!terminated) {
             out.emit("ret " + sig.returnType.toLLVMString()
                     + (sig.returnType.isInt() ? " 0" : " zeroinitializer"));
@@ -191,10 +182,10 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return null;
     }
 
-    // ================= 块与局部变量（A 负责） =================
+    // blocks and local variables
     @Override
     public Void visitBlockStmt(Splc.BlockStmtContext ctx) {
-        ensureOpenBlock(); // C：前一条语句已终结时，为后续语句开不可达块
+        ensureOpenBlock(); // code after a return goes into a fresh unreachable block
         symbols.enterScope();
         visit(ctx.block());
         symbols.exitScope();
@@ -211,7 +202,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         out.emit(slot + " = alloca " + t.toLLVMString());
         symbols.declare(new Symbol(name, t, Symbol.Storage.LOCAL, slot));
 
-        // 可选初始化：等 B 的 emitValue 就绪后接
+        // optional initializer
         if (ctx.localVarDef().expression() != null) {
             Value value = emitValue(ctx.localVarDef().expression());
             requireSameType(t, value.type(), "initializer for " + name);
@@ -222,7 +213,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return null;
     }
 
-    // ================= 语句与控制流（C 负责） =================
+    // statements and control flow
     @Override
     public Void visitIfStmt(Splc.IfStmtContext ctx) {
         ensureOpenBlock();
@@ -244,7 +235,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
             branchIfOpen(mergeLabel);
         }
 
-        // 两条分支都 return 时该块无前驱但依旧合法：后续语句或兜底 ret 负责终结
+        // no predecessors if both branches returned, which is still valid LLVM
         beginBlock(mergeLabel);
         return null;
     }
@@ -289,15 +280,15 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return null;
     }
 
-    // ================= C：基本块与控制流工具 =================
-    /** 发射块标签并开始一个新的开放基本块。 */
+    // basic block helpers
+    /** Opens a new basic block at the given label. */
     private void beginBlock(String label) {
         out.emitLabel(label);
         currentBlock = label;
         terminated = false;
     }
 
-    /** 当前块若尚未终结，补一条到 target 的无条件跳转。 */
+    /** Adds an unconditional branch to target unless the block already ends. */
     private void branchIfOpen(String target) {
         if (!terminated) {
             out.emit("br label %" + target);
@@ -305,18 +296,18 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         }
     }
 
-    /** 发射条件跳转并终结当前块。 */
+    /** Emits a conditional branch, which terminates the block. */
     private void branchCond(String condition, String ifTrue, String ifFalse) {
         out.emit("br i1 " + condition + ", label %" + ifTrue + ", label %" + ifFalse);
         terminated = true;
     }
 
-    /** 前一条语句已终结当前块时，为后续死代码开一个不可达块，保持 IR 合法。 */
+    /** Keeps the IR valid by opening an unreachable block for dead code. */
     private void ensureOpenBlock() {
         if (terminated) beginBlock(names.newBlock());
     }
 
-    /** 求值 SPL 条件：非零为真，返回 i1 操作数。 */
+    /** Evaluates an SPL condition (non-zero is true) to an i1 operand. */
     private String emitCondition(Splc.ExpressionContext expression, String context) {
         Value value = requireInt(emitValue(expression), context);
         String bit = names.newTemp();
@@ -324,14 +315,14 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return bit;
     }
 
-    /** 以独立词法作用域生成 if/while 的语句体块。 */
+    /** Emits an if/while body in its own lexical scope. */
     private void emitScopedBlock(Splc.BlockContext block) {
         symbols.enterScope();
         visit(block);
         symbols.exitScope();
     }
 
-    /** && / || 短路求值：and=true 时左假短路为 0，否则左真短路为 1。 */
+    /** Short-circuit && / ||: the right side is skipped once the left decides. */
     private Value emitShortCircuit(Splc.ExpressionContext leftExpression,
                                    Splc.ExpressionContext rightExpression, boolean isAnd) {
         String condition = emitCondition(leftExpression, "logical operand");
@@ -355,7 +346,7 @@ public class IRGenerator extends SplcBaseVisitor<Void> {
         return new Value(Type.intType(), result, ResultKind.VALUE);
     }
 
-    // ================= 表达式与左值地址 =================
+    // expression values and lvalue addresses
     private Value emitValue(Splc.ExpressionContext expression) {
         if (expression instanceof Splc.NumberExprContext ctx)
             return new Value(Type.intType(), ctx.Number().getText(), ResultKind.VALUE);

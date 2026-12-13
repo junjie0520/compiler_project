@@ -1,4 +1,4 @@
-// C 自测：&& / || 短路求值，短路时右侧副作用（write 100）不得执行
+// && and || short-circuit: the write(100) side effect must be skipped when shorted
 int bump(int x) {
     write(100);
     return x;
@@ -10,21 +10,21 @@ int main0() {
     a = read();
     b = read();
 
-    // a 为假：右侧 bump 不执行
+    // a is false, so bump must not run
     if (a && bump(b)) {
         write(1);
     } else {
         write(2);
     }
 
-    // b 为真：右侧 bump 不执行
+    // b is true, so bump must not run
     if (b || bump(a)) {
         write(3);
     } else {
         write(4);
     }
 
-    // 未短路：右侧 bump 执行并输出 100
+    // not shorted: bump runs and prints 100
     if (b && bump(a)) {
         write(5);
     } else {

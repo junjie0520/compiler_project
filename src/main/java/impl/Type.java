@@ -2,16 +2,16 @@ package impl;
 
 import java.util.*;
 
-/** SPL 类型表示：int / struct / 数组 / 函数签名。 */
+/** SPL type: int, struct or array. */
 public final class Type {
     public enum Kind { INT, STRUCT, ARRAY }
 
     private final Kind kind;
-    private final String structName;          // STRUCT 时有效
-    private final List<Type> fieldTypes;      // STRUCT 时有效（按声明顺序）
-    private final Map<String, Integer> fieldIndex; // STRUCT 字段名 -> 下标
-    private final Type elementType;           // ARRAY 时有效
-    private final int arraySize;              // ARRAY 时有效
+    private final String structName;          // only for STRUCT
+    private final List<Type> fieldTypes;      // only for STRUCT, in declaration order
+    private final Map<String, Integer> fieldIndex; // field name -> index, only for STRUCT
+    private final Type elementType;           // only for ARRAY
+    private final int arraySize;              // only for ARRAY
 
     private Type(Kind kind, String structName, List<Type> fieldTypes,
                  Type elementType, int arraySize) {
@@ -23,12 +23,12 @@ public final class Type {
         this.fieldIndex = new HashMap<>();
         if (fieldTypes != null) {
             for (int i = 0; i < fieldTypes.size(); i++) {
-                fieldIndex.put(fieldNameOf(i), i); // 由外部 setFieldNames 覆盖
+                fieldIndex.put(fieldNameOf(i), i); // overwritten by structType() with real field names
             }
         }
     }
 
-    // ---- 工厂 ----
+    // factories
     public static Type intType() { return new Type(Kind.INT, null, null, null, 0); }
 
     public static Type structType(String name, List<String> fieldNames, List<Type> fieldTypes) {
@@ -44,7 +44,7 @@ public final class Type {
 
     private static String fieldNameOf(int i) { return "f" + i; }
 
-    // ---- 查询 ----
+    // queries
     public Kind kind() { return kind; }
     public boolean isInt() { return kind == Kind.INT; }
     public boolean isStruct() { return kind == Kind.STRUCT; }
@@ -73,7 +73,7 @@ public final class Type {
         }
     }
 
-    /** LLVM 类型文本：i32 / %struct.Point / [3 x i32] / [2 x [3 x i32]] */
+    /** LLVM type text: i32, %struct.Point, [3 x i32], [2 x [3 x i32]]. */
     public String toLLVMString() {
         switch (kind) {
             case INT: return "i32";

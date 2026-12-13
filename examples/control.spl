@@ -1,4 +1,4 @@
-// C 自测：if/else 嵌套、多路径 return、while 与嵌套 if
+// nested if/else, multiple return paths, while with a nested if
 int classify(int n) {
     if (n < 0) {
         return 0 - 1;

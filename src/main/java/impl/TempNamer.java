@@ -1,6 +1,6 @@
 package impl;
 
-/** 统一命名临时值 / 基本块，避免 B、C 各自命名冲突。 */
+/** Hands out unique names for temporaries and basic block labels. */
 public final class TempNamer {
     private int temp = 0;
     private int value = 0;
@@ -11,6 +11,6 @@ public final class TempNamer {
 
     public String newTemp()  { return "%t" + (temp++); }
     public String newValue() { return "%v" + (value++); }
-    public String newBlock() { return "bb" + (block++); }   // 标签不带 %
+    public String newBlock() { return "bb" + (block++); }   // labels carry no %
     public String newParam() { return "%p" + (param++); }
 }

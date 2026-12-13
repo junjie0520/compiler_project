@@ -1,6 +1,6 @@
 package impl;
 
-/** IR 文本发射器。B、C 通过它写指令；A 负责模块头/declare。 */
+/** Tiny text emitter for LLVM IR instructions and module-level pieces. */
 public final class IRBuilder {
     private final StringBuilder sb = new StringBuilder();
     private int indent = 0;
@@ -14,7 +14,7 @@ public final class IRBuilder {
 
     public String finish() { return sb.toString(); }
 
-    // ---- A 用的模块级 ----
+    // module-level output
     public void emitRuntimeDeclares() {
         emitRaw("declare i32 @read()");
         emitRaw("declare i32 @write(i32)");
