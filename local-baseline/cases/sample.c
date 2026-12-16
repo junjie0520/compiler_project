@@ -1,0 +1,16 @@
+int read(void);
+int write(int);
+
+int main0(void) {
+    int n = read();
+    int x = read();
+    int i = 0;
+    int total = 0;
+    while (i < n) {
+        x = (x * 17 + i % 97) % 100003;
+        total = (total + x) % 100003;
+        i = i + 1;
+    }
+    write(total);
+    return 0;
+}

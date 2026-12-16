@@ -14,7 +14,7 @@ public final class SymbolTable {
     public void declareGlobal(Symbol s) { globals.put(s.name, s); }
     public Symbol lookupGlobal(String name) { return globals.get(name); }
 
-    public void declareFunction(FunctionSig sig) { functions.put(sig.name, sig); }
+    public void declareFunction(FunctionSig sig) { functions.put(sig.function.name(), sig); }
     public FunctionSig lookupFunction(String name) { return functions.get(name); }
 
     // scopes

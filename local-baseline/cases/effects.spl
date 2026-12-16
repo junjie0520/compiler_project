@@ -1,0 +1,29 @@
+int hits;
+
+int tick() {
+    hits = hits + 1;
+    return 1;
+}
+
+int sum(int n) {
+    if (n <= 0) {
+        return 0;
+    }
+    return n + sum(n - 1);
+}
+
+int main0() {
+    int x = read();
+    write((x > 0) && tick());
+    write((x > 0) || tick());
+    write((x <= 0) && 0 && tick());
+    write(hits);
+    {
+        int x = 3;
+        write(sum(x));
+    }
+    write(x);
+    write(x / 3);
+    write(x % 3);
+    return 0;
+}
