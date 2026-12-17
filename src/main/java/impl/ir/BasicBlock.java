@@ -66,7 +66,7 @@ public final class BasicBlock {
         instructions.add(anchorIndex, instruction);
     }
 
-    /** Transfers a checked non-Phi suffix to a new, empty block in the same function. */
+    /** Appends a checked non-Phi suffix to a different, unterminated block in the same function. */
     void moveSuffixTo(int fromIndex, BasicBlock target) {
         List<Instruction> suffix = instructions.subList(fromIndex, instructions.size());
         target.instructions.addAll(suffix);

@@ -93,6 +93,51 @@ public final class IREditor {
 
     private record PhiPredecessorUpdate(PhiInst phi, int index) {}
 
+    /** Appends a single-predecessor successor to its predecessor and repairs the outgoing Phi edges. */
+    public static boolean mergeIntoPredecessor(BasicBlock predecessor, BasicBlock successor) {
+        if (!(predecessor.terminator() instanceof Instruction.Branch jump)
+                || jump.operandCount() != 0 || jump.targets().get(0) != successor) {
+            return false;
+        }
+        Function function = predecessor.function();
+        Instruction terminator = successor.terminator();
+        if (successor == predecessor || successor == function.entry() || terminator == null) return false;
+
+        CFGraph cfg = new CFGraph(function);
+        if (!cfg.isReachable(predecessor) || !cfg.predecessors(successor).equals(List.of(predecessor))) {
+            return false;
+        }
+
+        Map<PhiInst, Value> replacements = new LinkedHashMap<>();
+        for (Instruction instruction : successor.instructions()) {
+            if (!(instruction instanceof PhiInst phi)) break;
+            if (phi.operandCount() != 1 || phi.incomingBlock(0) != predecessor) return false;
+            Value value = phi.operand(0);
+            // A value supplied on the incoming edge must already be available before the successor.
+            if (value instanceof Instruction definition && definition.parent() == successor) return false;
+            replacements.put(phi, value);
+        }
+
+        List<PhiPredecessorUpdate> phiUpdates = new ArrayList<>();
+        if (terminator instanceof Instruction.Branch branch) {
+            Map<BasicBlock, Integer> outgoingEdges = new LinkedHashMap<>();
+            for (BasicBlock target : branch.targets()) outgoingEdges.merge(target, 1, Integer::sum);
+            for (var edge : outgoingEdges.entrySet()) {
+                collectPhiUpdates(successor, edge.getKey(), edge.getValue(), phiUpdates);
+            }
+        }
+
+        replacements.forEach(PhiInst::replaceAllUsesWith);
+        for (PhiInst phi : replacements.keySet()) phi.eraseFromParent();
+        jump.eraseFromParent();
+        successor.moveSuffixTo(0, predecessor);
+        for (PhiPredecessorUpdate update : phiUpdates) {
+            update.phi().replaceIncomingBlock(update.index(), predecessor);
+        }
+        function.removeEmptyBlocks(Set.of(successor));
+        return true;
+    }
+
     /**
      * Redirects one branch edge and updates the affected Phi inputs.
      * The caller supplies one value per Phi in the new target and ensures it dominates the new edge.
@@ -177,7 +222,8 @@ public final class IREditor {
         return indices;
     }
 
-    private static boolean samePhiValue(Value a, Value b) {
+    /** Tests whether two values can be used on parallel Phi edges from one block. */
+    public static boolean samePhiValue(Value a, Value b) {
         if (a == b) return true;
         if (!a.type().equals(b.type())) return false;
         if (a instanceof ConstantInt left && b instanceof ConstantInt right) {
