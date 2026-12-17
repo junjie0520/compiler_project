@@ -14,6 +14,7 @@ import static impl.ir.Instruction.Opcode.*;
 public final class IRBuilder {
     private final Function function;
     private BasicBlock block;
+    private Instruction inst;
 
     public IRBuilder(Function function) {
         this.function = Objects.requireNonNull(function);
@@ -22,6 +23,16 @@ public final class IRBuilder {
     public void positionAtEnd(BasicBlock target) {
         requireLocalBlock(target);
         block = target;
+        inst = null;
+    }
+
+    public void positionBefore(Instruction target){
+        BasicBlock target_block = target.parent();
+        if(target.parent()==null) throw new IllegalStateException("no insertion block");
+        requireLocalBlock(target_block);
+        target_block.checkedAnchorIndex(target);
+        block = target_block;
+        inst = target;
     }
 
     public BasicBlock insertionBlock() {
@@ -36,33 +47,33 @@ public final class IRBuilder {
         }
         requireType(left, I32);
         requireType(right, I32);
-        return new Instruction(insertionBlock(), opcode, I32, List.of(left, right));
+        return new Instruction(insertionBlock(), inst, opcode, I32, List.of(left, right));
     }
 
     public Instruction.Compare createICmp(Instruction.Predicate predicate, Value left, Value right) {
         Objects.requireNonNull(predicate);
         requireType(left, I32);
         requireType(right, I32);
-        return new Instruction.Compare(insertionBlock(), predicate, left, right);
+        return new Instruction.Compare(insertionBlock(), inst, predicate, left, right);
     }
 
     public Instruction createZExt(Value condition) {
         requireType(condition, I1);
-        return new Instruction(insertionBlock(), ZEXT, I32, List.of(condition));
+        return new Instruction(insertionBlock(), inst, ZEXT, I32, List.of(condition));
     }
 
     public Instruction.Alloca createAlloca(IRType type) {
-        return new Instruction.Alloca(insertionBlock(), IRType.requireValueType(type));
+        return new Instruction.Alloca(insertionBlock(), inst, IRType.requireValueType(type));
     }
 
     public Instruction createLoad(IRType type, Value address) {
         requireType(address, PTR);
-        return new Instruction(insertionBlock(), LOAD, IRType.requireValueType(type), List.of(address));
+        return new Instruction(insertionBlock(), inst, LOAD, IRType.requireValueType(type), List.of(address));
     }
 
     public Instruction createStore(Value value, Value address) {
         requireType(address, PTR);
-        return new Instruction(insertionBlock(), STORE, VOID, List.of(value, address));
+        return new Instruction(insertionBlock(), inst, STORE, VOID, List.of(value, address));
     }
 
     public Instruction.Gep createGep(IRType sourceType, Value address, List<? extends Value> indices) {
@@ -75,7 +86,7 @@ public final class IRBuilder {
             requireType(index, I32);
             operands.add(index);
         }
-        return new Instruction.Gep(insertionBlock(), sourceType, operands);
+        return new Instruction.Gep(insertionBlock(), inst, sourceType, operands);
     }
 
     public Instruction.Call createCall(Function callee, List<? extends Value> arguments) {
@@ -88,33 +99,33 @@ public final class IRBuilder {
         for (int i = 0; i < arguments.size(); i++) {
             requireType(arguments.get(i), callee.parameters().get(i).type());
         }
-        return new Instruction.Call(insertionBlock(), callee, List.copyOf(arguments));
+        return new Instruction.Call(insertionBlock(), inst, callee, List.copyOf(arguments));
     }
 
     public PhiInst createPhi(IRType type) {
-        return new PhiInst(insertionBlock(), type);
+        return new PhiInst(insertionBlock(), inst, type);
     }
 
     public Instruction.Branch createBr(BasicBlock target) {
         requireLocalBlock(target);
-        return new Instruction.Branch(insertionBlock(), List.of(target), List.of());
+        return new Instruction.Branch(insertionBlock(), inst, List.of(target), List.of());
     }
 
     public Instruction.Branch createCondBr(Value condition, BasicBlock ifTrue, BasicBlock ifFalse) {
         requireType(condition, I1);
         requireLocalBlock(ifTrue);
         requireLocalBlock(ifFalse);
-        return new Instruction.Branch(insertionBlock(), List.of(ifTrue, ifFalse), List.of(condition));
+        return new Instruction.Branch(insertionBlock(), inst, List.of(ifTrue, ifFalse), List.of(condition));
     }
 
     public Instruction createRet(Value value) {
         requireType(value, function.returnType());
-        return new Instruction(insertionBlock(), RET, VOID, List.of(value));
+        return new Instruction(insertionBlock(), inst, RET, VOID, List.of(value));
     }
 
     public Instruction createRetVoid() {
         if (function.returnType() != VOID) throw new IllegalStateException("function must return a value");
-        return new Instruction(insertionBlock(), RET, VOID, List.of());
+        return new Instruction(insertionBlock(), inst, RET, VOID, List.of());
     }
 
     private void requireLocalBlock(BasicBlock target) {

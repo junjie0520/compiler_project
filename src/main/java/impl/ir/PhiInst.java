@@ -7,8 +7,8 @@ import java.util.List;
 public final class PhiInst extends Instruction {
     private final List<BasicBlock> incomingBlocks = new ArrayList<>();
 
-    PhiInst(BasicBlock parent, IRType type) {
-        super(parent, Opcode.PHI, IRType.requireValueType(type), List.of());
+    PhiInst(BasicBlock parent, Instruction target, IRType type) {
+        super(parent, target, Opcode.PHI, IRType.requireValueType(type), List.of());
     }
 
     public void addIncoming(BasicBlock predecessor, Value value) {

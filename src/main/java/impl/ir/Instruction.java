@@ -18,14 +18,26 @@ public class Instruction extends Value {
     private final List<Use> operands = new ArrayList<>();
     private BasicBlock parent;
 
-    Instruction(BasicBlock parent, Opcode opcode, IRType type, List<Value> values) {
+    Instruction(BasicBlock parent, Instruction target, Opcode opcode, IRType type, List<Value> values) {
         super(type);
         this.parent = parent;
         this.opcode = opcode;
-        parent.checkInsertion(opcode);
+        int anchorIndex = -1;
+        if (target == null) {
+            parent.checkInsertion(opcode);
+        } else {
+            if (isTerminator()) {
+                throw new IllegalStateException("terminators must be appended at the end of a block");
+            }
+            anchorIndex = parent.checkedAnchorIndex(target);
+        }
         values.forEach(this::checkOperand);
         for (Value value : values) addOperand(value);
-        parent.insert(this);
+        if (target == null || opcode == Opcode.PHI) {
+            parent.insert(this);
+        } else {
+            parent.insertBefore(this, anchorIndex);
+        }
     }
 
     public final Opcode opcode() {
@@ -35,6 +47,13 @@ public class Instruction extends Value {
     /** Null after erasure. */
     public final BasicBlock parent() {
         return parent;
+    }
+
+    /** Transfers an already-validated non-Phi instruction without touching operands or Uses. */
+    final void moveTo(BasicBlock target, int indexAfterRemoval) {
+        parent.remove(this);
+        parent = target;
+        target.insertBefore(this, indexAfterRemoval);
     }
 
     public final boolean isTerminator() {
@@ -101,8 +120,8 @@ public class Instruction extends Value {
     public static final class Compare extends Instruction {
         private final Predicate predicate;
 
-        Compare(BasicBlock parent, Predicate predicate, Value left, Value right) {
-            super(parent, Opcode.ICMP, I1, List.of(left, right));
+        Compare(BasicBlock parent, Instruction inst, Predicate predicate, Value left, Value right) {
+            super(parent, inst, Opcode.ICMP, I1, List.of(left, right));
             this.predicate = predicate;
         }
 
@@ -114,8 +133,8 @@ public class Instruction extends Value {
     public static final class Alloca extends Instruction {
         private final IRType allocatedType;
 
-        Alloca(BasicBlock parent, IRType allocatedType) {
-            super(parent, Opcode.ALLOCA, PTR, List.of());
+        Alloca(BasicBlock parent, Instruction inst, IRType allocatedType) {
+            super(parent, inst, Opcode.ALLOCA, PTR, List.of());
             this.allocatedType = allocatedType;
         }
 
@@ -127,8 +146,8 @@ public class Instruction extends Value {
     public static final class Gep extends Instruction {
         private final IRType sourceType;
 
-        Gep(BasicBlock parent, IRType sourceType, List<Value> operands) {
-            super(parent, Opcode.GEP, PTR, operands);
+        Gep(BasicBlock parent, Instruction inst, IRType sourceType, List<Value> operands) {
+            super(parent, inst, Opcode.GEP, PTR, operands);
             this.sourceType = sourceType;
         }
 
@@ -140,8 +159,8 @@ public class Instruction extends Value {
     public static final class Call extends Instruction {
         private final Function callee;
 
-        Call(BasicBlock parent, Function callee, List<Value> arguments) {
-            super(parent, Opcode.CALL, callee.returnType(), arguments);
+        Call(BasicBlock parent, Instruction inst, Function callee, List<Value> arguments) {
+            super(parent, inst, Opcode.CALL, callee.returnType(), arguments);
             this.callee = callee;
         }
 
@@ -153,8 +172,8 @@ public class Instruction extends Value {
     public static final class Branch extends Instruction {
         private final List<BasicBlock> targets;
 
-        Branch(BasicBlock parent, List<BasicBlock> targets, List<Value> condition) {
-            super(parent, Opcode.BR, VOID, condition);
+        Branch(BasicBlock parent, Instruction inst, List<BasicBlock> targets, List<Value> condition) {
+            super(parent, inst, Opcode.BR, VOID, condition);
             this.targets = List.copyOf(targets);
         }
 

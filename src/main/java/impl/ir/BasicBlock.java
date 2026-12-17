@@ -48,6 +48,24 @@ public final class BasicBlock {
         }
     }
 
+    int checkedAnchorIndex(Instruction anchor) {
+        if (anchor.parent() != this) {
+            throw new IllegalStateException("insertion anchor is no longer in this block");
+        }
+        if (anchor.opcode() == Instruction.Opcode.PHI) {
+            throw new IllegalArgumentException("cannot insert before a phi");
+        }
+        int index = instructions.indexOf(anchor);
+        if (index < 0) {
+            throw new IllegalStateException("insertion anchor is no longer in this block");
+        }
+        return index;
+    }
+
+    void insertBefore(Instruction instruction, int anchorIndex) {
+        instructions.add(anchorIndex, instruction);
+    }
+
     void remove(Instruction instruction) {
         instructions.remove(instruction);
         if (instruction.opcode() == Instruction.Opcode.PHI) phiCount--;
