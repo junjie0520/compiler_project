@@ -49,6 +49,11 @@ public class Instruction extends Value {
         return parent;
     }
 
+    /** Updates ownership during a bulk transfer of the containing block's instructions. */
+    final void reattachTo(BasicBlock target) {
+        parent = target;
+    }
+
     /** Transfers an already-validated non-Phi instruction without touching operands or Uses. */
     final void moveTo(BasicBlock target, int indexAfterRemoval) {
         parent.remove(this);

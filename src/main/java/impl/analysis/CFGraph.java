@@ -26,7 +26,7 @@ public class CFGraph {
         }
     }
 
-    CFGraph(Function function){
+    public CFGraph(Function function){
         for(BasicBlock block: function.blocks()){
             nodes.put(block, new BlockNode(block));
         }

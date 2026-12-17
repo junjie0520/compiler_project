@@ -66,6 +66,14 @@ public final class BasicBlock {
         instructions.add(anchorIndex, instruction);
     }
 
+    /** Transfers a checked non-Phi suffix to a new, empty block in the same function. */
+    void moveSuffixTo(int fromIndex, BasicBlock target) {
+        List<Instruction> suffix = instructions.subList(fromIndex, instructions.size());
+        target.instructions.addAll(suffix);
+        for (Instruction instruction : suffix) instruction.reattachTo(target);
+        suffix.clear();
+    }
+
     void remove(Instruction instruction) {
         instructions.remove(instruction);
         if (instruction.opcode() == Instruction.Opcode.PHI) phiCount--;

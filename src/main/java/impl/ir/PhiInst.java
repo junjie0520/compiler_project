@@ -24,6 +24,11 @@ public final class PhiInst extends Instruction {
         return incomingBlocks.get(index);
     }
 
+    /** Relabels a checked incoming edge while keeping its value and Use at the same index. */
+    void replaceIncomingBlock(int index, BasicBlock predecessor) {
+        incomingBlocks.set(index, predecessor);
+    }
+
     public void removeIncoming(int index) {
         requireParent();
         incomingBlocks.remove(index);

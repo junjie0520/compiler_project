@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.Collections;
 import java.util.List;
 import java.util.Objects;
+import java.util.Set;
 
 public final class Function {
     private final IRModule module;
@@ -52,6 +53,16 @@ public final class Function {
         BasicBlock block = new BasicBlock(this, nameHint);
         blocks.add(block);
         return block;
+    }
+
+    void removeEmptyBlocks(Set<BasicBlock> removed) {
+        BasicBlock entry = entry();
+        for (BasicBlock block : removed) {
+            if (block.function() != this || block == entry || !block.instructions().isEmpty()) {
+                throw new IllegalArgumentException("can only remove empty non-entry blocks of this function");
+            }
+        }
+        blocks.removeIf(removed::contains);
     }
 
     public static final class Parameter extends Value {
