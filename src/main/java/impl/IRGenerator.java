@@ -1,6 +1,7 @@
 package impl;
 
 import generated.Splc;
+import impl.analysis.Mem2Reg;
 import impl.ir.IRModule;
 import impl.ir.IRPrinter;
 
@@ -8,6 +9,7 @@ import impl.ir.IRPrinter;
 public class IRGenerator {
     public String generate(Splc.ProgramContext tree) {
         IRModule module = new Lowering().lower(tree);
+        new Mem2Reg().run(module);
         return new IRPrinter().print(module);
     }
 }
