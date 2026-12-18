@@ -28,11 +28,6 @@ public class CFGSimplifier {
 
     public CFGSimplifier() {}
 
-    CFGSimplifier(CFGraph cfg){
-        BasicBlock entry = cfg.reachableBlocks().get(0);
-        
-    }
-
     public boolean run(IRModule module) {
         boolean changed = false;
         for (Function function : module.functions()) {
