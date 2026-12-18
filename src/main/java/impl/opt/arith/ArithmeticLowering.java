@@ -1,0 +1,174 @@
+package impl.opt.arith; // 算术优化包
+
+import impl.ir.BasicBlock; // 基本块定义
+import impl.ir.ConstantInt; // 整型常量
+import impl.ir.Function; // 函数定义
+import impl.ir.IRBuilder; // IR构造器
+import impl.ir.IRModule; // IR模块
+import impl.ir.Instruction; // 指令定义
+import impl.ir.Value; // 值基类
+import impl.opt.scalar.IntFold; // 整数常量求值
+
+import java.util.ArrayList; // 动态数组
+import java.util.List; // 列表接口
+
+import static impl.ir.IRType.Scalar.I32; // 三十二位整型
+
+public final class ArithmeticLowering { // 常量除法与取模改写
+    private enum Rule { // 改写规则
+        CONST, IDENTITY, ZERO, NEGATE, RANGE_IDENT, RANGE_MOD, POW2_DIV, POW2_REM // 规则枚举
+    } // 结束规则定义
+
+    private record Rewrite(Instruction old, Rule rule, Value replacement, // 改写计划
+                           int divisor, int shift, long magnitude) {} // 参数与绝对值
+
+    public boolean run(IRModule module) { // 遍历模块函数
+        boolean changed = false; // 记录总体变化
+        for (Function function : module.functions()) { // 遍历全部函数
+            if (function.isDeclaration()) continue; // 跳过函数声明
+            changed |= runFunction(function); // 改写单个函数
+        } // 结束函数遍历
+        return changed; // 返回改写结果
+    } // 结束入口方法
+
+    private boolean runFunction(Function function) { // 处理单个函数
+        List<Rewrite> plans = new ArrayList<>(); // 收集改写计划
+        collectPlans(function, plans); // 分析全部候选指令
+        boolean changed = false; // 记录实际改写
+        for (Rewrite plan : plans) { // 执行每个计划
+            changed |= apply(function, plan); // 应用单条改写
+        } // 结束计划执行
+        return changed; // 返回改写结果
+    } // 结束单函数处理
+
+    private void collectPlans(Function function, List<Rewrite> plans) { // 收集减法计划
+        RangeAnalysis ranges = new RangeAnalysis(function); // 创建范围分析
+        for (BasicBlock block : List.copyOf(function.blocks())) { // 遍历块快照
+            for (Instruction instruction : List.copyOf(block.instructions())) { // 遍历指令快照
+                if (instruction.parent() == null) continue; // 跳过已删指令
+                Instruction.Opcode opcode = instruction.opcode(); // 读取操作码
+                if (opcode != Instruction.Opcode.SDIV // 仅处理有符号除
+                        && opcode != Instruction.Opcode.SREM) continue; // 仅处理有符号模
+                if (!instruction.type().equals(I32) || instruction.operandCount() != 2) continue; // 仅处理i32二元
+                Value left = instruction.operand(0); // 读取被除数
+                Value right = instruction.operand(1); // 读取除数
+                if (!left.type().equals(I32) || !right.type().equals(I32)) continue; // 检查操作数类型
+                Integer divisor = IntFold.asI32(right); // 读取常量除数
+                if (divisor == null || divisor == 0) continue; // 跳过变量与零除
+                boolean remainder = opcode == Instruction.Opcode.SREM; // 是否为取模
+                ConstantInt folded = IntFold.evaluateBinary(opcode, left, right); // 尝试常量折叠
+                if (folded != null) { // 双常量安全求值
+                    plans.add(new Rewrite(instruction, Rule.CONST, folded, divisor, -1, 0)); // 直接替换常量
+                    continue; // 继续下一条
+                } // 结束常量折叠
+                if (divisor == 1) { // 除数为一
+                    if (remainder) { // 取模一
+                        plans.add(new Rewrite(instruction, Rule.ZERO, null, divisor, -1, 0)); // 结果恒为零
+                    } else { // 除以一
+                        plans.add(new Rewrite(instruction, Rule.IDENTITY, null, divisor, -1, 0)); // 结果等于被除数
+                    } // 结束模一判断
+                    continue; // 继续下一条
+                } // 结束除数一处理
+                if (divisor == -1) { // 除数为负一
+                    RangeAnalysis.Interval range = ranges.rangeAt(left, instruction); // 查询被除数范围
+                    if (range.lo() <= RangeAnalysis.MIN_I32) continue; // 可能溢出则保留
+                    Rule rule = remainder ? Rule.ZERO : Rule.NEGATE; // 选择取模或取反
+                    plans.add(new Rewrite(instruction, rule, null, divisor, -1, 0)); // 记录安全改写
+                    continue; // 继续下一条
+                } // 结束负一处理
+                if (divisor == Integer.MIN_VALUE) continue; // 最小负数路径保留
+                long magnitude = Math.abs((long) divisor); // 计算除数绝对值
+                if (remainder && divisor > 1) { // 正除数的取模优化
+                    RangeAnalysis.Interval range = ranges.rangeAt(left, instruction); // 查询被除数范围
+                    if (range.lo() >= 0 && range.hi() < magnitude) { // 范围小于除数
+                        plans.add(new Rewrite(instruction, Rule.RANGE_IDENT, null, divisor, -1, magnitude)); // 取模变为恒等
+                        continue; // 继续下一条
+                    } // 结束恒等判断
+                    if (range.lo() >= 0 && range.hi() < 2L * magnitude) { // 范围小于两倍除数
+                        plans.add(new Rewrite(instruction, Rule.RANGE_MOD, null, divisor, -1, magnitude)); // 比较减法实现
+                        continue; // 继续下一条
+                    } // 结束比较减法判断
+                } // 结束有界取模
+                if ((magnitude & (magnitude - 1)) == 0) { // 绝对值为二次幂
+                    int shift = Long.numberOfTrailingZeros(magnitude); // 计算移位量
+                    if (shift >= 1 && shift <= 30) { // 允许的移位范围
+                        Rule rule = remainder ? Rule.POW2_REM : Rule.POW2_DIV; // 选择商或余数
+                        plans.add(new Rewrite(instruction, rule, null, divisor, shift, magnitude)); // 记录二次幂改写
+                    } // 结束移位范围判断
+                } // 结束二次幂处理
+            } // 结束指令遍历
+        } // 结束块遍历
+    } // 结束计划收集
+
+    private boolean apply(Function function, Rewrite plan) { // 执行单条改写
+        Instruction old = plan.old(); // 读取旧指令
+        if (old.parent() == null) return false; // 跳过已删指令
+        Value replacement; // 保存替换值
+        switch (plan.rule()) { // 按规则生成替换
+            case CONST -> replacement = plan.replacement(); // 直接使用常量
+            case IDENTITY -> replacement = old.operand(0); // 读取当前被除数
+            case ZERO -> replacement = ConstantInt.i32(0); // 生成零常量
+            case NEGATE -> { // 生成取反
+                IRBuilder builder = builderBefore(function, old); // 创建前置构造器
+                replacement = builder.createBinary(Instruction.Opcode.SUB, // 零减被除数
+                        ConstantInt.i32(0), old.operand(0)); // 得到相反数
+            } // 结束取反生成
+            case RANGE_IDENT -> replacement = old.operand(0); // 读取当前被除数
+            case RANGE_MOD -> replacement = buildRangeMod(function, old, plan.divisor()); // 生成比较减法
+            case POW2_DIV -> replacement = buildPow2Divide(function, old, plan); // 生成二次幂除法
+            case POW2_REM -> replacement = buildPow2Remainder(function, old, plan); // 生成二次幂取模
+            default -> { // 未知规则保守跳过
+                return false; // 不改写
+            } // 结束默认分支
+        } // 结束规则分派
+        if (replacement == null || replacement == old) return false; // 检查替换值有效
+        if (!old.type().equals(replacement.type())) return false; // 检查类型一致
+        old.replaceAllUsesWith(replacement); // 重定向全部使用
+        old.eraseFromParent(); // 删除旧指令
+        return true; // 报告改写成功
+    } // 结束单条改写
+
+    private static IRBuilder builderBefore(Function function, Instruction anchor) { // 创建前置构造器
+        IRBuilder builder = new IRBuilder(function); // 新建IR构造器
+        builder.positionBefore(anchor); // 定位到锚点之前
+        return builder; // 返回已定位构造器
+    } // 结束构造器创建
+
+    private static Value buildRangeMod(Function function, Instruction old, int divisor) { // 生成比较减法取模
+        IRBuilder builder = builderBefore(function, old); // 创建前置构造器
+        Value x = old.operand(0); // 读取被除数
+        Value compare = builder.createICmp(Instruction.Predicate.SGE, // 判断是否达到除数
+                x, ConstantInt.i32(divisor)); // 比较x与除数
+        Value bit = builder.createZExt(compare); // 布尔转整数
+        Value product = builder.createBinary(Instruction.Opcode.MUL, // 计算偏移
+                bit, ConstantInt.i32(divisor)); // 0或除数
+        return builder.createBinary(Instruction.Opcode.SUB, x, product); // 返回余数
+    } // 结束比较减法生成
+
+    private static Value buildPow2Divide(Function function, Instruction old, Rewrite plan) { // 生成二次幂除法
+        IRBuilder builder = builderBefore(function, old); // 创建前置构造器
+        Value quotient = buildAbsQuotient(builder, old.operand(0), plan); // 生成绝对商
+        if (plan.divisor() > 0) return quotient; // 正除数直接使用
+        Value zero = ConstantInt.i32(0); // 生成零常量
+        return builder.createBinary(Instruction.Opcode.SUB, zero, quotient); // 负除数取反商
+    } // 结束二次幂除法生成
+
+    private static Value buildPow2Remainder(Function function, Instruction old, Rewrite plan) { // 生成二次幂取模
+        IRBuilder builder = builderBefore(function, old); // 创建前置构造器
+        Value quotient = buildAbsQuotient(builder, old.operand(0), plan); // 生成绝对商
+        Value product = builder.createBinary(Instruction.Opcode.MUL, // 计算商乘绝对值
+                quotient, ConstantInt.i32((int) plan.magnitude())); // 乘数为绝对值
+        return builder.createBinary(Instruction.Opcode.SUB, old.operand(0), product); // 返回余数
+    } // 结束二次幂取模生成
+
+    private static Value buildAbsQuotient(IRBuilder builder, Value x, Rewrite plan) { // 生成向零截断绝对商
+        Value negative = builder.createICmp(Instruction.Predicate.SLT, // 判断被除数负数
+                x, ConstantInt.i32(0)); // 与零比较
+        Value bit = builder.createZExt(negative); // 布尔转整数
+        Value bias = builder.createBinary(Instruction.Opcode.MUL, // 计算偏置量
+                bit, ConstantInt.i32((int) (plan.magnitude() - 1))); // 负值加绝对值减一
+        Value biased = builder.createBinary(Instruction.Opcode.ADD, x, bias); // 修正负数
+        return builder.createBinary(Instruction.Opcode.ASHR, // 算术右移求商
+                biased, ConstantInt.i32(plan.shift())); // 右移指定位数
+    } // 结束绝对商生成
+} // 结束算术下探
