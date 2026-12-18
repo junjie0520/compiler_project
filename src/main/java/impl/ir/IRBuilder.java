@@ -62,6 +62,13 @@ public final class IRBuilder {
         return new Instruction(insertionBlock(), inst, ZEXT, I32, List.of(condition));
     }
 
+    public Instruction createSelect(Value condition, Value ifTrue, Value ifFalse) {
+        requireType(condition, I1);
+        requireType(ifTrue, I32);
+        requireType(ifFalse, I32);
+        return new Instruction(insertionBlock(), inst, SELECT, I32, List.of(condition, ifTrue, ifFalse));
+    }
+
     public Instruction.Alloca createAlloca(IRType type) {
         return new Instruction.Alloca(insertionBlock(), inst, IRType.requireValueType(type));
     }

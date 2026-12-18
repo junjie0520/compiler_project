@@ -9,7 +9,7 @@ import static impl.ir.IRType.Scalar.VOID;
 
 public class Instruction extends Value {
     public enum Opcode { // 指令操作码
-        ADD, SUB, MUL, SDIV, SREM, ASHR, ICMP, ZEXT, ALLOCA, LOAD, STORE, GEP, CALL, PHI, BR, RET // 支持算术右移
+        ADD, SUB, MUL, SDIV, SREM, ASHR, ICMP, ZEXT, SELECT, ALLOCA, LOAD, STORE, GEP, CALL, PHI, BR, RET // 支持算术右移
     }
 
     public enum Predicate { EQ, NE, SLT, SLE, SGT, SGE }

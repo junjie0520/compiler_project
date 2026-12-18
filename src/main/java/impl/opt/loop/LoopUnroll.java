@@ -214,7 +214,7 @@ public final class LoopUnroll {
 
     private static boolean canClone(Instruction instruction) {
         return switch (instruction.opcode()) {
-            case ADD, SUB, MUL, SDIV, SREM, ICMP, ZEXT, GEP, LOAD, STORE -> true;
+            case ADD, SUB, MUL, SDIV, SREM, ICMP, ZEXT, SELECT, GEP, LOAD, STORE -> true;
             default -> false;
         };
     }
@@ -312,6 +312,7 @@ public final class LoopUnroll {
             case ADD, SUB, MUL, SDIV, SREM -> builder.createBinary(instruction.opcode(), operands.get(0), operands.get(1));
             case ICMP -> builder.createICmp(((Instruction.Compare) instruction).predicate(), operands.get(0), operands.get(1));
             case ZEXT -> builder.createZExt(operands.get(0));
+            case SELECT -> builder.createSelect(operands.get(0), operands.get(1), operands.get(2));
             case GEP -> builder.createGep(((Instruction.Gep) instruction).sourceType(), operands.get(0),
                     operands.subList(1, operands.size()));
             case LOAD -> builder.createLoad(instruction.type(), operands.get(0));

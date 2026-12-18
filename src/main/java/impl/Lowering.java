@@ -7,6 +7,7 @@ import impl.ir.Function;
 import impl.ir.IRBuilder;
 import impl.ir.IRModule;
 import impl.ir.IRType;
+import impl.ir.Instruction;
 import impl.ir.Instruction.Opcode;
 import impl.ir.Instruction.Predicate;
 import impl.ir.PhiInst;
@@ -34,6 +35,8 @@ public final class Lowering {
     /** The SPL type is needed alongside an IR value, particularly for opaque array addresses. */
     private record TypedValue(Type type, Value operand) {}
 
+    private record AddressPath(TypedValue base, Type type) {}
+
     private static final class Translation extends SplcBaseVisitor<Void> {
         private final IRModule module = new IRModule();
         private final SymbolTable symbols = new SymbolTable();
@@ -42,8 +45,10 @@ public final class Lowering {
         private final Set<String> resolvingStructs = new HashSet<>();
 
         private IRBuilder builder;
+        private IRBuilder entryBuilder;
         private FunctionSig currentFunction;
         private Function power;
+        private int loopDepth;
 
         IRModule lower(Splc.ProgramContext tree) {
             declareFunction("read", Type.intType(), List.of(), List.of());
@@ -146,6 +151,7 @@ public final class Lowering {
             currentFunction = symbols.lookupFunction(definition.Identifier().getText());
             Function function = currentFunction.function;
             builder = new IRBuilder(function);
+            entryBuilder = new IRBuilder(function);
             builder.positionAtEnd(function.addBlock("entry"));
             symbols.resetFunctionScopes();
 
@@ -181,7 +187,7 @@ public final class Lowering {
             Splc.VariableDeclContext declaration = ctx.localVarDef().variableDecl();
             Type type = resolveVariableDeclType(declaration);
             String name = declaration.Identifier().getText();
-            Value address = builder.createAlloca(IRType.fromSPL(type));
+            Value address = allocateLocal(type);
             symbols.declare(new Symbol(name, type, Symbol.Storage.LOCAL, address));
 
             if (ctx.localVarDef().expression() != null) {
@@ -191,6 +197,15 @@ public final class Lowering {
                 builder.createStore(value.operand(), address);
             }
             return null;
+        }
+
+        private Value allocateLocal(Type type) {
+            // Fixed-size slots live in the entry block. The initializer uses the main builder.
+            BasicBlock entry = currentFunction.function.entry();
+            Instruction terminator = entry.terminator();
+            if (terminator == null) entryBuilder.positionAtEnd(entry);
+            else entryBuilder.positionBefore(terminator);
+            return entryBuilder.createAlloca(IRType.fromSPL(type));
         }
 
         @Override
@@ -223,12 +238,14 @@ public final class Lowering {
             BasicBlock exitBlock = newBlock("while.end");
             branchIfOpen(condBlock);
 
+            loopDepth++;
             builder.positionAtEnd(condBlock);
             emitConditionBranch(ctx.whileStatement().expression(), bodyBlock, exitBlock, "while condition");
 
             builder.positionAtEnd(bodyBlock);
             emitScopedBlock(ctx.whileStatement().block());
             branchIfOpen(condBlock);
+            loopDepth--;
             builder.positionAtEnd(exitBlock);
             return null;
         }
@@ -388,26 +405,48 @@ public final class Lowering {
         }
 
         private TypedValue emitAddress(Splc.ExpressionContext expression) {
-            if (expression instanceof Splc.ParenExprContext ctx) return emitAddress(ctx.expression());
+            List<Value> indices = new ArrayList<>();
+            AddressPath path = collectAddressPath(expression, indices);
+            return emitAddressPath(path, indices);
+        }
+
+        private TypedValue emitAddressPath(AddressPath path, List<Value> indices) {
+            TypedValue base = path.base();
+            if (indices.isEmpty()) return base;
+
+            // One leading zero selects the pointed-to object before traversing its aggregate type.
+            indices.add(0, i32(0));
+            Value address = builder.createGep(IRType.fromSPL(base.type()), base.operand(), indices);
+            return new TypedValue(path.type(), address);
+        }
+
+        private AddressPath collectAddressPath(Splc.ExpressionContext expression, List<Value> indices) {
+            if (expression instanceof Splc.ParenExprContext ctx) return collectAddressPath(ctx.expression(), indices);
             if (expression instanceof Splc.VarExprContext ctx) {
                 String name = ctx.Identifier().getText();
                 Symbol symbol = symbols.lookup(name);
                 if (symbol == null) throw new IllegalStateException("unknown variable: " + name);
-                return new TypedValue(symbol.type, symbol.address);
+                return new AddressPath(new TypedValue(symbol.type, symbol.address), symbol.type);
             }
             if (expression instanceof Splc.ArrayIndexExprContext ctx) {
-                TypedValue base = emitAddress(ctx.expression(0));
-                if (!base.type().isArray()) throw new IllegalStateException("subscripted expression is not an array");
+                AddressPath path = collectAddressPath(ctx.expression(0), indices);
+                if (!path.type().isArray()) throw new IllegalStateException("subscripted expression is not an array");
                 Value index = requireInt(emitValue(ctx.expression(1)), "array index");
-                Value address = builder.createGep(IRType.fromSPL(base.type()), base.operand(), List.of(i32(0), index));
-                return new TypedValue(base.type().elementType(), address);
+                TypedValue base = path.base();
+                // Preserve separately reusable array addresses in loops.
+                if (loopDepth > 0 && !indices.isEmpty() && path.base().type().isArray()) {
+                    base = emitAddressPath(path, indices);
+                    indices.clear();
+                }
+                indices.add(index);
+                return new AddressPath(base, path.type().elementType());
             }
             if (expression instanceof Splc.MemberExprContext ctx) {
-                TypedValue base = emitAddress(ctx.expression());
-                if (!base.type().isStruct()) throw new IllegalStateException("member access requires a struct");
-                int index = base.type().fieldIndex(ctx.Identifier().getText());
-                Value address = builder.createGep(IRType.fromSPL(base.type()), base.operand(), List.of(i32(0), i32(index)));
-                return new TypedValue(base.type().fieldType(index), address);
+                AddressPath path = collectAddressPath(ctx.expression(), indices);
+                if (!path.type().isStruct()) throw new IllegalStateException("member access requires a struct");
+                int index = path.type().fieldIndex(ctx.Identifier().getText());
+                indices.add(i32(index));
+                return new AddressPath(path.base(), path.type().fieldType(index));
             }
             throw new IllegalStateException("expression is not assignable: " + expression.getText());
         }

@@ -47,7 +47,7 @@ public class DCEliminator {
     private static boolean isTriviallyDead(Instruction instruction) {
         if (instruction.parent() == null || !instruction.uses().isEmpty()) return false;
         return switch (instruction.opcode()) {
-            case ADD, SUB, MUL, ICMP, ZEXT, GEP, PHI -> true;
+            case ADD, SUB, MUL, ICMP, ZEXT, SELECT, GEP, PHI -> true;
             default -> false;
         };
     }

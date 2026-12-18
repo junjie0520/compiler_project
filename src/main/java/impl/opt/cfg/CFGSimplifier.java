@@ -57,6 +57,7 @@ public class CFGSimplifier {
 
         // Phi-only edits leave the CFG valid. Edge and block edits end this round immediately.
         for (BasicBlock block : blocks) {
+            if (PhiToSelect.fold(block, cfg)) return true;
             if (bypassEmptyJumpBlock(block, cfg)) return true;
             if (block.terminator() instanceof Instruction.Branch branch && branch.operandCount() == 0) {
                 BasicBlock successor = branch.targets().get(0);

@@ -105,6 +105,8 @@ public final class IRPrinter {
                 case ICMP -> emitComparison((Instruction.Compare) instruction);
                 case ZEXT -> "zext " + typedOperand(instruction.operand(0)) + " to "
                         + toLLVMString(instruction.type());
+                case SELECT -> "select " + typedOperand(instruction.operand(0)) + ", "
+                        + typedOperand(instruction.operand(1)) + ", " + typedOperand(instruction.operand(2));
                 case ALLOCA -> "alloca " + toLLVMString(((Instruction.Alloca) instruction).allocatedType());
                 case LOAD -> "load " + toLLVMString(instruction.type()) + ", "
                         + typedOperand(instruction.operand(0));
