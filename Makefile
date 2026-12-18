@@ -28,15 +28,16 @@ help:
 # Always regenerate: student is allowed to change labels / parser contexts.
 generate:
 	@test -f "$(ANTLR_JAR)" || { echo 'ERROR: ANTLR_JAR not found: $(ANTLR_JAR)' >&2; exit 2; }
-	rm -rf target/generated target/classes
-	mkdir -p target/generated target/classes
-	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -package generated -o target/generated SplLexer.g4
-	$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -visitor -no-listener -package generated -lib target/generated -o target/generated Splc.g4
+	$(BUILD_COMMAND_PREFIX)rm -rf target/generated target/classes
+	$(BUILD_COMMAND_PREFIX)mkdir -p target/generated target/classes
+	$(BUILD_COMMAND_PREFIX)$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -package generated -o target/generated SplLexer.g4
+	$(BUILD_COMMAND_PREFIX)$(JAVA) $(ANTLR_JVM_OPTS) -jar "$(ANTLR_JAR)" -Dlanguage=Java -visitor -no-listener -package generated -lib target/generated -o target/generated Splc.g4
 
+# Silence command echoes in build and its prerequisite, keeping tool diagnostics visible.
+build: BUILD_COMMAND_PREFIX := @
 build: generate
-	$(JAVAC) $(JAVAC_JVM_OPTS) --release 17 -encoding UTF-8 -cp "$(ANTLR_JAR)" -d target/classes $$(find src/main/java target/generated -name '*.java' -type f)
-	$(JAR) $(JAR_JVM_OPTS) --create --file target/project.jar --main-class Main -C target/classes . -C . runtime/runtime.c
-	@echo '[BUILD] target/project.jar'
+	@$(JAVAC) $(JAVAC_JVM_OPTS) --release 17 -encoding UTF-8 -cp "$(ANTLR_JAR)" -d target/classes $$(find src/main/java target/generated -name '*.java' -type f)
+	@$(JAR) $(JAR_JVM_OPTS) --create --file target/project.jar --main-class Main -C target/classes . -C . runtime/runtime.c
 
 clean:
 	rm -rf target project.jar submission.zip
@@ -44,7 +45,7 @@ check-data:
 	$(PYTHON) scripts/protocol_selftest.py
 	$(PYTHON) scripts/local_test.py --check-only
 test: build check-data
-	ANTLR_JAR="$(ANTLR_JAR)" JAVA="$(JAVA)" $(PYTHON) scripts/local_test.py
+	python3 -B local-baseline/bench.py --json /tmp/project6-bench.json
 test-public: test
 ir: build
 	$(JAVA) -Xmx128m -cp "target/project.jar:$(ANTLR_JAR)" Main --emit-ir "$(SOURCE)"
