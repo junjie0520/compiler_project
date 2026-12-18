@@ -39,8 +39,20 @@ public final class Mem2Reg {
                 allocations.add(alloca);
             }
         }
+        return promote(function, allocations);
+    }
+
+    /** Tries to promote just one entry slot. Failure leaves the function untouched. */
+    public boolean run(Instruction.Alloca allocation) {
+        BasicBlock block = allocation.parent();
+        if (block == null || block != block.function().entry() || allocation.allocatedType() != I32) return false;
+        return promote(block.function(), List.of(allocation));
+    }
+
+    private static boolean promote(Function function, List<Instruction.Alloca> allocations) {
         if (allocations.isEmpty()) return false;
 
+        BasicBlock entry = function.entry();
         CFGraph cfg = new CFGraph(function);
         Map<Instruction, Slot> accesses = new LinkedHashMap<>();
         List<Slot> slots = new ArrayList<>();

@@ -1,5 +1,7 @@
 package impl.opt.arith; // 算术优化包
 
+import impl.analysis.CFGraph;
+import impl.analysis.DominatorTree;
 import impl.ir.BasicBlock; // 基本块定义
 import impl.ir.ConstantInt; // 整型常量
 import impl.ir.Function; // 函数定义
@@ -7,6 +9,8 @@ import impl.ir.IRBuilder; // IR构造器
 import impl.ir.IRModule; // IR模块
 import impl.ir.Instruction; // 指令定义
 import impl.ir.Value; // 值基类
+import impl.ir.WideConstantInt;
+import impl.opt.loop.LoopInfo;
 import impl.opt.scalar.IntFold; // 整数常量求值
 
 import java.util.ArrayList; // 动态数组
@@ -16,11 +20,11 @@ import static impl.ir.IRType.Scalar.I32; // 三十二位整型
 
 public final class ArithmeticLowering { // 常量除法与取模改写
     private enum Rule { // 改写规则
-        CONST, IDENTITY, ZERO, NEGATE, RANGE_IDENT, RANGE_MOD, POW2_DIV, POW2_REM // 规则枚举
+        CONST, IDENTITY, ZERO, NEGATE, RANGE_IDENT, RANGE_MOD, POW2_DIV, POW2_REM, MAGIC_DIV, MAGIC_REM, CONSTANT_POWER
     } // 结束规则定义
 
     private record Rewrite(Instruction old, Rule rule, Value replacement, // 改写计划
-                           int divisor, int shift, long magnitude) {} // 参数与绝对值
+                           int immediate, int shift, long magnitude) {} // 除数或指数、移位量与绝对值
 
     public boolean run(IRModule module) { // 遍历模块函数
         boolean changed = false; // 记录总体变化
@@ -43,9 +47,17 @@ public final class ArithmeticLowering { // 常量除法与取模改写
 
     private void collectPlans(Function function, List<Rewrite> plans) { // 收集减法计划
         RangeAnalysis ranges = new RangeAnalysis(function); // 创建范围分析
+        List<LoopInfo.Loop> loops = null;
+        DominatorTree dominators = null;
         for (BasicBlock block : List.copyOf(function.blocks())) { // 遍历块快照
             for (Instruction instruction : List.copyOf(block.instructions())) { // 遍历指令快照
                 if (instruction.parent() == null) continue; // 跳过已删指令
+                if (instruction instanceof Instruction.Call call && call.callee().isDeclaration()
+                        && call.callee().name().equals("__spl_pow")) {
+                    Integer exponent = IntFold.asI32(call.operand(1));
+                    if (exponent != null) plans.add(new Rewrite(call, Rule.CONSTANT_POWER, null, exponent, -1, 0));
+                    continue;
+                }
                 Instruction.Opcode opcode = instruction.opcode(); // 读取操作码
                 if (opcode != Instruction.Opcode.SDIV // 仅处理有符号除
                         && opcode != Instruction.Opcode.SREM) continue; // 仅处理有符号模
@@ -95,32 +107,48 @@ public final class ArithmeticLowering { // 常量除法与取模改写
                         Rule rule = remainder ? Rule.POW2_REM : Rule.POW2_DIV; // 选择商或余数
                         plans.add(new Rewrite(instruction, rule, null, divisor, shift, magnitude)); // 记录二次幂改写
                     } // 结束移位范围判断
+                } else {
+                    if (loops == null) {
+                        loops = new LoopInfo(function).loops();
+                        dominators = new DominatorTree(new CFGraph(function));
+                    }
+                    if (!profitableMagicBlock(block, loops, dominators)) continue;
+                    Rule rule = remainder ? Rule.MAGIC_REM : Rule.MAGIC_DIV;
+                    plans.add(new Rewrite(instruction, rule, null, divisor, -1, magnitude));
                 } // 结束二次幂处理
             } // 结束指令遍历
         } // 结束块遍历
     } // 结束计划收集
 
+    private static boolean profitableMagicBlock(BasicBlock block, List<LoopInfo.Loop> loops,
+                                                DominatorTree dominators) {
+        for (LoopInfo.Loop loop : loops) {
+            if (!loop.members().contains(block)) continue;
+            // Avoid expanding division on optional paths inside the innermost loop.
+            return loop.backEdges().stream().allMatch(edge -> dominators.dominates(block, edge.from()));
+        }
+        return true;
+    }
+
     private boolean apply(Function function, Rewrite plan) { // 执行单条改写
         Instruction old = plan.old(); // 读取旧指令
         if (old.parent() == null) return false; // 跳过已删指令
-        Value replacement; // 保存替换值
-        switch (plan.rule()) { // 按规则生成替换
-            case CONST -> replacement = plan.replacement(); // 直接使用常量
-            case IDENTITY -> replacement = old.operand(0); // 读取当前被除数
-            case ZERO -> replacement = ConstantInt.i32(0); // 生成零常量
+        Value replacement = switch (plan.rule()) { // 按规则生成替换
+            case CONST -> plan.replacement(); // 直接使用常量
+            case IDENTITY -> old.operand(0); // 读取当前被除数
+            case ZERO -> ConstantInt.i32(0); // 生成零常量
             case NEGATE -> { // 生成取反
                 IRBuilder builder = builderBefore(function, old); // 创建前置构造器
-                replacement = builder.createBinary(Instruction.Opcode.SUB, // 零减被除数
+                yield builder.createBinary(Instruction.Opcode.SUB, // 零减被除数
                         ConstantInt.i32(0), old.operand(0)); // 得到相反数
             } // 结束取反生成
-            case RANGE_IDENT -> replacement = old.operand(0); // 读取当前被除数
-            case RANGE_MOD -> replacement = buildRangeMod(function, old, plan.divisor()); // 生成比较减法
-            case POW2_DIV -> replacement = buildPow2Divide(function, old, plan); // 生成二次幂除法
-            case POW2_REM -> replacement = buildPow2Remainder(function, old, plan); // 生成二次幂取模
-            default -> { // 未知规则保守跳过
-                return false; // 不改写
-            } // 结束默认分支
-        } // 结束规则分派
+            case RANGE_IDENT -> old.operand(0); // 读取当前被除数
+            case RANGE_MOD -> buildRangeMod(function, old, plan.immediate()); // 生成比较减法
+            case POW2_DIV -> buildPow2Divide(function, old, plan); // 生成二次幂除法
+            case POW2_REM -> buildPow2Remainder(function, old, plan); // 生成二次幂取模
+            case MAGIC_DIV, MAGIC_REM -> buildMagicDivision(function, old, plan);
+            case CONSTANT_POWER -> buildPower(function, old, plan.immediate());
+        }; // 结束规则分派
         if (replacement == null || replacement == old) return false; // 检查替换值有效
         if (!old.type().equals(replacement.type())) return false; // 检查类型一致
         old.replaceAllUsesWith(replacement); // 重定向全部使用
@@ -133,6 +161,47 @@ public final class ArithmeticLowering { // 常量除法与取模改写
         builder.positionBefore(anchor); // 定位到锚点之前
         return builder; // 返回已定位构造器
     } // 结束构造器创建
+
+    private static Value buildMagicDivision(Function function, Instruction old, Rewrite rewrite) {
+        IRBuilder builder = builderBefore(function, old);
+        DivisionPlan division = DivisionPlan.forDivisor(rewrite.immediate());
+        Value x = old.operand(0);
+        Value wide = builder.createSExt(x);
+        Value product = builder.createBinary(Instruction.Opcode.MUL, wide, new WideConstantInt(division.signedMultiplier()));
+        Value high = builder.createBinary(Instruction.Opcode.ASHR, product, new WideConstantInt(division.signedShift()));
+        Value quotient = builder.createTrunc(high);
+        // Rounding the reciprocal up makes the signed shift round negative quotients one below truncation.
+        Value signMask = builder.createBinary(Instruction.Opcode.ASHR, x, ConstantInt.i32(31));
+        quotient = builder.createBinary(Instruction.Opcode.SUB, quotient, signMask);
+        if (rewrite.rule() == Rule.MAGIC_REM) {
+            Value multiple = builder.createBinary(Instruction.Opcode.MUL, quotient, ConstantInt.i32((int) division.magnitude()));
+            return builder.createBinary(Instruction.Opcode.SUB, x, multiple);
+        }
+        if (rewrite.immediate() > 0) return quotient;
+        return builder.createBinary(Instruction.Opcode.SUB, ConstantInt.i32(0), quotient);
+    }
+
+    private static Value buildPower(Function function, Instruction call, int exponent) {
+        if (exponent <= 0) return ConstantInt.i32(exponent == 0 ? 1 : 0);
+        Value base = call.operand(0);
+        Integer constant = IntFold.asI32(base);
+        if (constant != null) {
+            int product = constant;
+            for (int bit = Integer.highestOneBit(exponent) >>> 1; bit != 0; bit >>>= 1) {
+                product *= product;
+                if ((exponent & bit) != 0) product *= constant;
+            }
+            return ConstantInt.i32(product);
+        }
+
+        IRBuilder builder = builderBefore(function, call);
+        Value product = base;
+        for (int bit = Integer.highestOneBit(exponent) >>> 1; bit != 0; bit >>>= 1) {
+            product = builder.createBinary(Instruction.Opcode.MUL, product, product);
+            if ((exponent & bit) != 0) product = builder.createBinary(Instruction.Opcode.MUL, product, base);
+        }
+        return product;
+    }
 
     private static Value buildRangeMod(Function function, Instruction old, int divisor) { // 生成比较减法取模
         IRBuilder builder = builderBefore(function, old); // 创建前置构造器
@@ -148,7 +217,7 @@ public final class ArithmeticLowering { // 常量除法与取模改写
     private static Value buildPow2Divide(Function function, Instruction old, Rewrite plan) { // 生成二次幂除法
         IRBuilder builder = builderBefore(function, old); // 创建前置构造器
         Value quotient = buildAbsQuotient(builder, old.operand(0), plan); // 生成绝对商
-        if (plan.divisor() > 0) return quotient; // 正除数直接使用
+        if (plan.immediate() > 0) return quotient; // 正除数直接使用
         Value zero = ConstantInt.i32(0); // 生成零常量
         return builder.createBinary(Instruction.Opcode.SUB, zero, quotient); // 负除数取反商
     } // 结束二次幂除法生成

@@ -58,6 +58,7 @@ public final class IRPrinter {
         return switch ((IRType.Scalar) type) {
             case I1 -> "i1";
             case I32 -> "i32";
+            case I64 -> "i64";
             case PTR -> "ptr";
             case VOID -> "void";
         };
@@ -103,7 +104,8 @@ public final class IRPrinter {
             return switch (instruction.opcode()) {
                 case ADD, SUB, MUL, SDIV, SREM, ASHR -> emitBinaryInt(instruction); // 打印二元算术
                 case ICMP -> emitComparison((Instruction.Compare) instruction);
-                case ZEXT -> "zext " + typedOperand(instruction.operand(0)) + " to "
+                case ZEXT, SEXT, TRUNC -> instruction.opcode().name().toLowerCase(Locale.ROOT) + " "
+                        + typedOperand(instruction.operand(0)) + " to "
                         + toLLVMString(instruction.type());
                 case SELECT -> "select " + typedOperand(instruction.operand(0)) + ", "
                         + typedOperand(instruction.operand(1)) + ", " + typedOperand(instruction.operand(2));
@@ -170,6 +172,7 @@ public final class IRPrinter {
 
         private String operand(Value value) {
             if (value instanceof ConstantInt constant) return Integer.toString(constant.value());
+            if (value instanceof WideConstantInt constant) return Long.toString(constant.value());
             if (value instanceof ZeroInitializer) return "zeroinitializer";
             if (value instanceof GlobalVariable global) return "@" + global.name();
             String name = valueNames.get(value);

@@ -61,6 +61,24 @@ public final class DivisionPlan { // 除数分类与乘数方案
         return multiplier; // 返回乘数
     } // 结束乘数读取
 
+    /** Shift for the signed, rounded-up reciprocal of a non-power-of-two divisor. */
+    public int signedShift() {
+        if (kind != Kind.OTHER) throw new IllegalStateException("expected a non-power-of-two divisor");
+        int limit = 31 + Long.SIZE - Long.numberOfLeadingZeros(magnitude);
+        for (int shift = 32; shift < limit; shift++) {
+            long scale = 1L << shift;
+            long error = ((scale + magnitude - 1) / magnitude) * magnitude - scale;
+            // Even at |x| = 2^31, rounding up must add less than one unit of the division remainder.
+            if (error < (1L << (shift - 31))) return shift;
+        }
+        return limit;
+    }
+
+    public long signedMultiplier() {
+        long scale = 1L << signedShift();
+        return (scale + magnitude - 1) / magnitude;
+    }
+
     public boolean isPowerOfTwo() { // 判断是否二次幂
         return kind == Kind.POWER_OF_TWO; // 比较分类结果
     } // 结束二次幂判断

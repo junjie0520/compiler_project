@@ -5,7 +5,7 @@ import java.util.Objects;
 
 /** LLVM types used when lowering SPL, including opaque addresses and branch conditions. */
 public sealed interface IRType permits IRType.Scalar, IRType.Array, IRType.Struct {
-    enum Scalar implements IRType { I1, I32, PTR, VOID }
+    enum Scalar implements IRType { I1, I32, I64, PTR, VOID }
 
     record Array(int length, IRType element) implements IRType {
         public Array {

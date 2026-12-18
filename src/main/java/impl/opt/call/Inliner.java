@@ -12,6 +12,8 @@ import impl.ir.IRModule;
 import impl.ir.Instruction;
 import impl.ir.PhiInst;
 import impl.ir.Value;
+import impl.ir.WideConstantInt;
+import impl.ir.ZeroInitializer;
 
 import java.util.ArrayDeque;
 import java.util.ArrayList;
@@ -27,17 +29,30 @@ public final class Inliner {
         CallGraph callGraph = new CallGraph(module);
         SideEffectAnalysis effects = SideEffectAnalysis.analyze(module, callGraph);
         InlinePlan plan = InlinePlan.build(module, callGraph, effects);
-        return run(module, plan);
+        return run(module, plan, callGraph);
     }
 
     public boolean run(IRModule module, InlinePlan plan) {
+        return run(module, plan, new CallGraph(module));
+    }
+
+    private boolean run(IRModule module, InlinePlan plan, CallGraph callGraph) {
         boolean changed = false;
-        for (InlinePlan.Candidate candidate : plan.candidates()) {
-            if (candidate.multiBlock() || candidate.multiReturn()) {
-                if (inlineMultiBlock(module, candidate)) changed = true;
-            } else {
-                if (inlineStraightLine(module, candidate)) changed = true;
-            }
+        Map<Function, Integer> callerGrowth = new HashMap<>();
+        for (InlinePlan.Candidate planned : plan.candidates()) {
+            if (planned.call().parent() == null) continue;
+            // Earlier inlining may have changed the callee's size or CFG shape.
+            InlinePlan.Candidate candidate = InlinePlan.evaluate(planned.call(), planned.caller(), callGraph);
+            if (candidate == null) continue;
+            boolean multiBlock = candidate.multiBlock() || candidate.multiReturn();
+            int growth = multiBlock ? candidate.calleeInstructions() + (candidate.multiReturn() ? 1 : 0)
+                    : Math.max(0, candidate.calleeInstructions() - 2);
+            int used = callerGrowth.getOrDefault(candidate.caller(), 0);
+            if (used + growth > InlinePlan.MAX_CALLER_GROWTH) continue;
+            boolean inlined = multiBlock ? inlineMultiBlock(module, candidate) : inlineStraightLine(module, candidate);
+            if (!inlined) continue;
+            callerGrowth.put(candidate.caller(), used + growth);
+            changed = true;
         }
         return changed;
     }
@@ -172,6 +187,7 @@ public final class Inliner {
 
     private static boolean acyclic(Function function) {
         CFGraph cfg = new CFGraph(function);
+        if (cfg.reachableBlocks().size() != function.blocks().size()) return false;
         DominatorTree tree = new DominatorTree(cfg);
         for (BasicBlock block : cfg.reachableBlocks()) {
             for (BasicBlock successor : cfg.successors(block)) {
@@ -201,6 +217,10 @@ public final class Inliner {
                     mapValue(instruction.operand(0), map),
                     mapValue(instruction.operand(1), map));
             case ZEXT -> builder.createZExt(mapValue(instruction.operand(0), map));
+            case SEXT -> builder.createSExt(mapValue(instruction.operand(0), map));
+            case TRUNC -> builder.createTrunc(mapValue(instruction.operand(0), map));
+            case SELECT -> builder.createSelect(mapValue(instruction.operand(0), map),
+                    mapValue(instruction.operand(1), map), mapValue(instruction.operand(2), map));
             case ALLOCA -> builder.createAlloca(((Instruction.Alloca) instruction).allocatedType());
             case LOAD -> builder.createLoad(instruction.type(),
                     mapValue(instruction.operand(0), map));
@@ -231,7 +251,7 @@ public final class Inliner {
                         mappedTarget(branch.targets().get(0), blockMap),
                         mappedTarget(branch.targets().get(1), blockMap));
             }
-            default -> throw new IllegalStateException("unsupported opcode in inline: " + instruction.opcode());
+            case PHI, RET -> throw new IllegalStateException("unsupported opcode in inline: " + instruction.opcode());
         };
     }
 
@@ -243,7 +263,8 @@ public final class Inliner {
 
     private static Value mapValue(Value value, Map<Value, Value> map) {
         if (map.containsKey(value)) return map.get(value);
-        if (value instanceof ConstantInt || value instanceof GlobalVariable) return value;
+        if (value instanceof ConstantInt || value instanceof WideConstantInt || value instanceof ZeroInitializer
+                || value instanceof GlobalVariable) return value;
         throw new IllegalStateException("unmapped value during inline: " + value);
     }
 

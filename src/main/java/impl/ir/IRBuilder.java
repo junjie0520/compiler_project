@@ -6,6 +6,7 @@ import java.util.Objects;
 
 import static impl.ir.IRType.Scalar.I1;
 import static impl.ir.IRType.Scalar.I32;
+import static impl.ir.IRType.Scalar.I64;
 import static impl.ir.IRType.Scalar.PTR;
 import static impl.ir.IRType.Scalar.VOID;
 import static impl.ir.Instruction.Opcode.*;
@@ -45,9 +46,10 @@ public final class IRBuilder {
             case ADD, SUB, MUL, SDIV, SREM, ASHR -> { } // 允许算术右移
             default -> throw new IllegalArgumentException("expected an integer arithmetic opcode"); // 拒绝其他操作
         }
-        requireType(left, I32);
-        requireType(right, I32);
-        return new Instruction(insertionBlock(), inst, opcode, I32, List.of(left, right));
+        IRType type = (opcode == MUL || opcode == ASHR) && left.type() == I64 ? I64 : I32;
+        requireType(left, type);
+        requireType(right, type);
+        return new Instruction(insertionBlock(), inst, opcode, type, List.of(left, right));
     }
 
     public Instruction.Compare createICmp(Instruction.Predicate predicate, Value left, Value right) {
@@ -60,6 +62,16 @@ public final class IRBuilder {
     public Instruction createZExt(Value condition) {
         requireType(condition, I1);
         return new Instruction(insertionBlock(), inst, ZEXT, I32, List.of(condition));
+    }
+
+    public Instruction createSExt(Value value) {
+        requireType(value, I32);
+        return new Instruction(insertionBlock(), inst, SEXT, I64, List.of(value));
+    }
+
+    public Instruction createTrunc(Value value) {
+        requireType(value, I64);
+        return new Instruction(insertionBlock(), inst, TRUNC, I32, List.of(value));
     }
 
     public Instruction createSelect(Value condition, Value ifTrue, Value ifFalse) {

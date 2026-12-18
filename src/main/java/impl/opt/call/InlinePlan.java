@@ -14,7 +14,7 @@ import java.util.Map;
 /** Pre-checks call sites and estimates inlining budgets without modifying IR. */
 public final class InlinePlan {
     private static final int MAX_CALLEE_INSTRUCTIONS = 24;
-    private static final int MAX_CALLER_GROWTH = 80;
+    static final int MAX_CALLER_GROWTH = 80;
 
     public record Candidate(Instruction.Call call, Function caller, Function callee,
                             int calleeInstructions, boolean multiBlock, boolean multiReturn) {}
@@ -31,7 +31,7 @@ public final class InlinePlan {
                 for (Instruction instruction : block.instructions()) {
                     if (instruction.opcode() != Instruction.Opcode.CALL) continue;
                     Instruction.Call call = (Instruction.Call) instruction;
-                    Candidate candidate = evaluate(call, caller, callGraph, effects);
+                    Candidate candidate = evaluate(call, caller, callGraph);
                     if (candidate != null) plan.candidates.put(call, candidate);
                 }
             }
@@ -39,8 +39,7 @@ public final class InlinePlan {
         return plan;
     }
 
-    private static Candidate evaluate(Instruction.Call call, Function caller,
-                                      CallGraph callGraph, SideEffectAnalysis effects) {
+    static Candidate evaluate(Instruction.Call call, Function caller, CallGraph callGraph) {
         Function callee = call.callee();
         if (callee.isDeclaration() || callee == caller) return null;
         if (callGraph.isRecursive(callee)) return null;
@@ -56,22 +55,20 @@ public final class InlinePlan {
             return null;
         }
         int instructionCount = 0;
-        boolean multiReturn = false;
+        int returns = 0;
         for (BasicBlock block : callee.blocks()) {
             Instruction terminator = block.terminator();
             if (terminator != null && terminator.opcode() == Instruction.Opcode.RET) {
-                multiReturn = true;
+                returns++;
             }
             for (Instruction instruction : block.instructions()) {
                 instructionCount++;
                 if (instruction.opcode() == Instruction.Opcode.ALLOCA) return null;
             }
         }
-        if (instructionCount > MAX_CALLEE_INSTRUCTIONS) return null;
+        if (returns == 0 || instructionCount > MAX_CALLEE_INSTRUCTIONS) return null;
         boolean multiBlock = callee.blocks().size() > 1;
-        int growth = instructionCount - 1;
-        if (growth > MAX_CALLER_GROWTH) return null;
-        return new Candidate(call, caller, callee, instructionCount, multiBlock, multiReturn);
+        return new Candidate(call, caller, callee, instructionCount, multiBlock, returns > 1);
     }
 
     public List<Candidate> candidates() {

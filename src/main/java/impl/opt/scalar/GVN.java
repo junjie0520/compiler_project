@@ -4,6 +4,7 @@ import impl.analysis.CFGraph; // 控制流图
 import impl.analysis.DominatorTree; // 支配树
 import impl.ir.BasicBlock; // 基本块定义
 import impl.ir.ConstantInt; // 整型常量
+import impl.ir.WideConstantInt;
 import impl.ir.Function; // 函数定义
 import impl.ir.IRModule; // IR模块
 import impl.ir.IRType; // IR类型
@@ -38,7 +39,7 @@ public final class GVN { // 基于支配树的全局值编号
         return session.changed; // 返回是否消重
     } // 结束单函数处理
 
-    private record ConstantKey(IRType type, int value) {} // 常量编号键
+    private record ConstantKey(IRType type, long value) {} // 常量编号键
 
     private record ExprKey(Instruction.Opcode opcode, IRType type, // 表达式键
                            Object extra, List<Integer> operands) {} // 附加信息与操作数编号
@@ -123,7 +124,7 @@ public final class GVN { // 基于支配树的全局值编号
                     operands.add(valueNumber(instruction.operand(1))); // 右操作数编号
                     Collections.sort(operands); // 抹平交换顺序
                 } // 结束可交换算术
-                case SUB -> { // 有序二元算术
+                case SUB, ASHR -> { // 有序二元算术
                     if (instruction.operandCount() != 2) return null; // 检查操作数
                     operands.add(valueNumber(instruction.operand(0))); // 左操作数编号
                     operands.add(valueNumber(instruction.operand(1))); // 右操作数编号
@@ -139,7 +140,7 @@ public final class GVN { // 基于支配树的全局值编号
                         Collections.sort(operands); // 抹平交换顺序
                     } // 结束比较排序
                 } // 结束比较
-                case ZEXT -> { // 零扩展
+                case ZEXT, SEXT, TRUNC -> { // 整数转换
                     if (instruction.operandCount() != 1) return null; // 检查操作数
                     operands.add(valueNumber(instruction.operand(0))); // 记录条件编号
                 } // 结束零扩展
@@ -162,6 +163,9 @@ public final class GVN { // 基于支配树的全局值编号
             if (value instanceof ConstantInt constant) { // 整型常量
                 return constantNumber(constant.type(), constant.value()); // 按类型与值编号
             } // 结束常量判断
+            if (value instanceof WideConstantInt constant) {
+                return constantNumber(constant.type(), constant.value());
+            }
             if (value instanceof ZeroInitializer zero) { // 零初始化常量
                 return constantNumber(zero.type(), 0); // 与零常量同号
             } // 结束零值判断
@@ -172,7 +176,7 @@ public final class GVN { // 基于支配树的全局值编号
             return number; // 返回新编号
         } // 结束值编号
 
-        private int constantNumber(IRType type, int value) { // 获取常量编号
+        private int constantNumber(IRType type, long value) { // 获取常量编号
             ConstantKey key = new ConstantKey(type, value); // 构造常量键
             Integer existing = constants.get(key); // 查询已有编号
             if (existing != null) return existing; // 已编号直接返回

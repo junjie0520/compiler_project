@@ -215,8 +215,6 @@ public final class SideEffectAnalysis {
             boolean changed = false;
             changed |= reads.addAll(callee.reads);
             changed |= writes.addAll(callee.writes);
-            changed |= readArgs.addAll(callee.readArgs);
-            changed |= writtenArgs.addAll(callee.writtenArgs);
             if (callee.io && !io) { io = true; changed = true; }
             if (callee.unknownMemory && !unknownMemory) { unknownMemory = true; changed = true; }
             if (callee.mayNotReturn && !mayNotReturn) { mayNotReturn = true; changed = true; }

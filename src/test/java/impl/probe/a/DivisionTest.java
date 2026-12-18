@@ -91,6 +91,13 @@ public final class DivisionTest { // 除法与取模测试
                 } // 结束溢出检查
                 int quotient = value / divisor; // Java参考商
                 int remainder = value % divisor; // Java参考余数
+                if (plan.kind() == DivisionPlan.Kind.OTHER) {
+                    long positiveDivisorQuotient = ((value * plan.signedMultiplier()) >> plan.signedShift())
+                            + (value < 0 ? 1 : 0);
+                    long signedQuotient = divisor < 0 ? -positiveDivisorQuotient : positiveDivisorQuotient;
+                    check(signedQuotient == quotient, "signed multiply-high quotient matches");
+                    check(value - positiveDivisorQuotient * abs == remainder, "signed multiply-high remainder matches");
+                }
                 check(plan.divide(value) == quotient, "plan quotient matches d=" + divisor + " x=" + value); // 检查方案商
                 check(plan.remainder(value) == remainder, "plan remainder matches"); // 检查方案余
                 check(DivisionPlan.multiplyDivide(value, divisor) == quotient, // 静态商正确
@@ -128,7 +135,7 @@ public final class DivisionTest { // 除法与取模测试
                 false, 7, false, 2); // 七除二
         Function constRem = binaryFunction(module, "constRem", Instruction.Opcode.SREM, // 常量取模
                 false, -7, false, 2); // 负七模二
-        Function keepDiv = binaryFunction(module, "keepDiv", Instruction.Opcode.SDIV, // 其他除数
+        Function magicDiv = binaryFunction(module, "magicDiv", Instruction.Opcode.SDIV, // 其他除数
                 true, 0, false, 3); // 参数除三
         Function keepMin = binaryFunction(module, "keepMin", Instruction.Opcode.SDIV, // 最小除数
                 true, 0, false, Integer.MIN_VALUE); // 参数除最小负数
@@ -166,8 +173,9 @@ public final class DivisionTest { // 除法与取模测试
                 "constant division folded"); // 检查常量除
         check(retOf(constRem) instanceof ConstantInt minusOne && minusOne.value() == -1, // 负七模二得负一
                 "constant remainder folded"); // 检查常量模
-        check(retOf(keepDiv) instanceof Instruction kept && kept.opcode() == Instruction.Opcode.SDIV, // 其他除数保留
-                "other divisor preserved"); // 检查保留
+        check(count(magicDiv, Instruction.Opcode.SDIV) == 0
+                && count(magicDiv, Instruction.Opcode.SEXT) == 1
+                && count(magicDiv, Instruction.Opcode.TRUNC) == 1, "non-power-of-two division uses a wide product");
         check(retOf(keepMin) instanceof Instruction keptMin && keptMin.opcode() == Instruction.Opcode.SDIV, // 最小除数保留
                 "int min divisor preserved"); // 检查保留
         check(!new ArithmeticLowering().run(module), "lowering idempotent"); // 幂等检查
@@ -259,8 +267,8 @@ public final class DivisionTest { // 除法与取模测试
                 "bounded identity returns x"); // 检查恒等
         check(count(boundedIdentity, Instruction.Opcode.SREM) == 0, // 取模已移除
                 "bounded identity srem removed"); // 检查移除
-        check(retOf(unbounded) instanceof Instruction kept && kept.opcode() == Instruction.Opcode.SREM, // 无界保留
-                "unbounded mod preserved"); // 检查保留
+        check(count(unbounded, Instruction.Opcode.SREM) == 0 && count(unbounded, Instruction.Opcode.SEXT) == 1,
+                "unbounded constant remainder uses a wide product");
         check(!new ArithmeticLowering().run(module), "bounded lowering idempotent"); // 幂等检查
     } // 结束有界取模测试
 
@@ -303,10 +311,10 @@ public final class DivisionTest { // 除法与取模测试
                 true, 0, false, -1); // 参数除负一
         Function negOneRem = binaryFunction(module, "unsafeNegOneRem", Instruction.Opcode.SREM, // 未知负一取模
                 true, 0, false, -1); // 参数模负一
-        Function otherDiv = binaryFunction(module, "otherDiv", Instruction.Opcode.SDIV, // 其他除数除法
-                true, 0, false, 3); // 参数除三
-        Function otherRem = binaryFunction(module, "otherRem", Instruction.Opcode.SREM, // 其他除数取模
-                true, 0, false, 3); // 参数模三
+        Function variableDiv = binaryFunction(module, "variableDiv", Instruction.Opcode.SDIV,
+                true, 0, true, 0);
+        Function variableRem = binaryFunction(module, "variableRem", Instruction.Opcode.SREM,
+                true, 0, true, 0);
         Function minOverflow = binaryFunction(module, "minOverflow", Instruction.Opcode.SDIV, // 溢出组合
                 false, Integer.MIN_VALUE, false, -1); // 最小数除负一
         Function zeroDiv = binaryFunction(module, "zeroDiv", Instruction.Opcode.SDIV, // 零除数
@@ -319,10 +327,10 @@ public final class DivisionTest { // 除法与取模测试
                 "unknown neg one sdiv preserved"); // 检查保留
         check(retOf(negOneRem) instanceof Instruction b && b.opcode() == Instruction.Opcode.SREM, // 负一模保留
                 "unknown neg one srem preserved"); // 检查保留
-        check(retOf(otherDiv) instanceof Instruction c && c.opcode() == Instruction.Opcode.SDIV, // 非幂除保留
-                "other sdiv preserved"); // 检查保留
-        check(retOf(otherRem) instanceof Instruction d && d.opcode() == Instruction.Opcode.SREM, // 非幂模保留
-                "other srem preserved"); // 检查保留
+        check(retOf(variableDiv) instanceof Instruction c && c.opcode() == Instruction.Opcode.SDIV,
+                "variable sdiv preserved");
+        check(retOf(variableRem) instanceof Instruction d && d.opcode() == Instruction.Opcode.SREM,
+                "variable srem preserved");
         check(retOf(minOverflow) instanceof Instruction e && e.opcode() == Instruction.Opcode.SDIV, // 溢出保留
                 "int min over neg one preserved"); // 检查保留
         check(retOf(zeroDiv) instanceof Instruction f && f.opcode() == Instruction.Opcode.SDIV, // 零除保留

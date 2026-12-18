@@ -1,5 +1,6 @@
 package impl.opt.memory;
 
+import impl.analysis.CFGraph;
 import impl.analysis.Mem2Reg;
 import impl.ir.BasicBlock;
 import impl.ir.Function;
@@ -9,44 +10,66 @@ import impl.ir.IRModule;
 import impl.ir.IRType;
 import impl.ir.Instruction;
 import impl.ir.Use;
-import impl.ir.Value;
+import impl.opt.call.CallGraph;
+import impl.opt.call.SideEffectAnalysis;
 
 import java.util.ArrayList;
-import java.util.LinkedHashSet;
 import java.util.List;
-import java.util.Set;
 
-/** Promotes a function-local view of an i32 global into an alloca and reuses Mem2Reg. */
+/** Promotes a function-local view of an i32 global when calls cannot observe or change it. */
 public final class GlobalPromotion {
     public boolean run(IRModule module) {
+        if (module.globals().stream().noneMatch(global -> global.storedType() == IRType.Scalar.I32)) return false;
+        CallGraph calls = new CallGraph(module);
+        SideEffectAnalysis effects = SideEffectAnalysis.analyze(module, calls);
         boolean changed = false;
         for (Function function : module.functions()) {
-            if (function.isDeclaration()) continue;
+            if (function.isDeclaration() || calls.isRecursive(function)
+                    || function.parameters().stream().anyMatch(parameter -> parameter.type() == IRType.Scalar.PTR)) {
+                continue;
+            }
+            CFGraph cfg = new CFGraph(function);
             for (GlobalVariable global : module.globals()) {
-                if (global.storedType() != IRType.Scalar.I32) continue;
-                if (promote(module, function, global)) changed = true;
+                if (global.storedType() == IRType.Scalar.I32) {
+                    changed |= promote(function, global, cfg, calls.callSites(function), effects);
+                }
             }
         }
         return changed;
     }
 
-    private boolean promote(IRModule module, Function function, GlobalVariable global) {
-        if (!eligible(function, global)) return false;
-
+    private boolean promote(Function function, GlobalVariable global, CFGraph cfg,
+                            List<Instruction.Call> calls, SideEffectAnalysis effects) {
         List<Use> snapshot = new ArrayList<>();
+        boolean writes = false;
         for (Use use : global.uses()) {
             Instruction user = use.user();
-            if (user.parent() == null || user.parent().function() != function) continue;
+            boolean load = user.opcode() == Instruction.Opcode.LOAD && use.index() == 0;
+            boolean store = user.opcode() == Instruction.Opcode.STORE && use.index() == 1;
+            if (!load && !store) return false;
+            if (user.parent().function() != function) continue;
+            if (!cfg.isReachable(user.parent())) return false;
             snapshot.add(use);
+            writes |= store;
         }
         if (snapshot.isEmpty()) return false;
 
+        for (Instruction.Call call : calls) {
+            SideEffectAnalysis.Effects summary = effects.atCall(call);
+            if (summary.unknownMemory() || summary.writes().contains(global)
+                    || (writes && summary.reads().contains(global))) return false;
+        }
+
         List<Instruction> returns = new ArrayList<>();
-        for (BasicBlock block : function.blocks()) {
-            Instruction terminator = block.terminator();
-            if (terminator != null && terminator.opcode() == Instruction.Opcode.RET) {
-                returns.add(terminator);
+        if (writes) {
+            for (BasicBlock block : function.blocks()) {
+                Instruction terminator = block.terminator();
+                if (terminator != null && terminator.opcode() == Instruction.Opcode.RET) {
+                    if (!cfg.isReachable(block)) return false;
+                    returns.add(terminator);
+                }
             }
+            if (returns.isEmpty()) return false;
         }
 
         BasicBlock entry = function.entry();
@@ -55,27 +78,38 @@ public final class GlobalPromotion {
         if (anchor != null) builder.positionBefore(anchor);
         else builder.positionAtEnd(entry);
 
-        Instruction.Alloca slot = builder.createAlloca(IRType.Scalar.I32);
-        Instruction initial = builder.createLoad(IRType.Scalar.I32, global);
-        builder.createStore(initial, slot);
-
-        for (Use use : snapshot) {
-            use.user().setOperand(use.index(), slot);
+        if (!writes) {
+            Instruction initial = builder.createLoad(IRType.Scalar.I32, global);
+            for (Use use : snapshot) {
+                Instruction load = use.user();
+                load.replaceAllUsesWith(initial);
+                load.eraseFromParent();
+            }
+            return true;
         }
+
+        Instruction.Alloca slot = builder.createAlloca(IRType.Scalar.I32);
+        List<Instruction> added = new ArrayList<>();
+        added.add(slot);
+        Instruction initial = builder.createLoad(IRType.Scalar.I32, global);
+        added.add(initial);
+        added.add(builder.createStore(initial, slot));
+        for (Use use : snapshot) use.user().setOperand(use.index(), slot);
 
         for (Instruction ret : returns) {
-            IRBuilder retBuilder = new IRBuilder(function);
-            retBuilder.positionBefore(ret);
-            Instruction last = retBuilder.createLoad(IRType.Scalar.I32, slot);
-            retBuilder.createStore(last, global);
+            builder.positionBefore(ret);
+            Instruction last = builder.createLoad(IRType.Scalar.I32, slot);
+            added.add(last);
+            added.add(builder.createStore(last, global));
         }
 
-        new Mem2Reg().run(function);
-        if (!slot.uses().isEmpty() || slot.parent() != null) {
-            // Promotion did not eliminate the slot; treat as failure for this candidate.
-            return false;
+        if (new Mem2Reg().run(slot)) {
+            if (initial.uses().isEmpty()) initial.eraseFromParent();
+            return true;
         }
-        return true;
+        for (Use use : snapshot) use.user().setOperand(use.index(), global);
+        for (int i = added.size() - 1; i >= 0; i--) added.get(i).eraseFromParent();
+        return false;
     }
 
     private static Instruction firstNonPhi(BasicBlock block) {
@@ -83,36 +117,5 @@ public final class GlobalPromotion {
             if (instruction.opcode() != Instruction.Opcode.PHI) return instruction;
         }
         return null;
-    }
-
-    private boolean eligible(Function function, GlobalVariable global) {
-        // No pointer parameters, no unknown calls, no recursion, no global address derivation.
-        for (Function.Parameter parameter : function.parameters()) {
-            if (parameter.type() == IRType.Scalar.PTR) return false;
-        }
-        for (BasicBlock block : function.blocks()) {
-            for (Instruction instruction : block.instructions()) {
-                if (instruction.opcode() == Instruction.Opcode.CALL) {
-                    Instruction.Call call = (Instruction.Call) instruction;
-                    if (call.callee().isDeclaration() && !call.callee().name().equals("__spl_pow")) {
-                        return false;
-                    }
-                }
-                if (instruction.opcode() == Instruction.Opcode.GEP) {
-                    Instruction.Gep gep = (Instruction.Gep) instruction;
-                    if (gep.operand(0) == global) return false;
-                }
-            }
-        }
-        // Every use inside this function must be a direct load/store address operand.
-        for (Use use : global.uses()) {
-            Instruction user = use.user();
-            if (user.parent() == null) continue;
-            if (user.parent().function() != function) return false;
-            boolean direct = (user.opcode() == Instruction.Opcode.LOAD && use.index() == 0)
-                    || (user.opcode() == Instruction.Opcode.STORE && use.index() == 1);
-            if (!direct) return false;
-        }
-        return true;
     }
 }
