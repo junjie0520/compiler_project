@@ -26,6 +26,43 @@ python3 -B local-baseline/run.py --candidate target/project.jar --json /tmp/proj
 | aggregates | 2 | 结构体数组字段、多维数组、同址及异址数组实参 |
 | 官方公开样例 | 1 | 循环中的整数运算及取模，使用官方预期输出 |
 
+## 多方向基准测试
+
+在项目根目录执行下面两条命令即可构建并运行整套基准。
+
+```bash
+make build
+python3 -B local-baseline/bench.py --json /tmp/project6-bench.json
+```
+
+每项会比较等价的 C 程序、M0 冻结的 SPL 编译器和当前的候选 JAR。三组都用同一份 Runtime 和 Clang 19 `-O0`，SPL 生成的 IR 会先通过 LLVM 19 验证。每组先跑小输入和正式计时输入，对照预存的期望输出，再固定同一逻辑核心计时。默认 10 轮，C 与候选版交替先后，原始 SPL 在每轮单独串行运行。耗时列为平均 CPU 毫秒。报告同时保留相对 C、相对原始 SPL 的加速比和逐轮数据。错误用例会被标记并跳过其余计时，脚本仍运行其他用例，最后以非零状态退出。
+
+| 用例 | 主要覆盖 |
+|---|---|
+| `sample` | 官方公开样例的串行取模 |
+| `diamond` | 分支汇合、常量分支和 Phi |
+| `jump_chain` | 嵌套空分支和跳转清理 |
+| `dead_chain` | 死算术与循环不变量。DCE 生效与否取决于候选 JAR 的流水线 |
+| `matrix` | 多维数组与嵌套的矩阵乘法访问 |
+| `stride` | 仿射下标、非零偏移和数组上界 |
+| `unroll_tail` | 循环携带依赖、零次迭代及余数边界 |
+| `calls` | 前向调用、小函数调用链和尾递归 |
+| `array_alias` | 数组实参同址与异址、写后读 |
+| `signed_arith` | 正负输入、有符号除法和取模 |
+
+下面的命令可以列出用例、筛选测试方向，或指定优化组。
+
+```bash
+python3 -B local-baseline/bench.py --list
+python3 -B local-baseline/bench.py --case stride --case unroll_tail --rounds 3
+python3 -B local-baseline/bench.py --opt cfg --json /tmp/project6-cfg.json
+python3 -B local-baseline/bench.py --opt cfg,loop --json /tmp/project6-loop.json
+```
+
+`--opt` 只影响候选 JAR。省略时采用 JAR 的默认设置。`--candidate` 可以指定其他 JAR，`--candidate-revision` 可记录该 JAR 的实际来源提交。JSON 也记录当前工作区提交、源码是否有未提交的改动及两个 JAR 的哈希。测量结果用于本机对照。
+
+向 `bench/a/`、`bench/b/` 或 `bench/c/` 添加用例时，每个目录放入 `program.spl`、`reference.c`、`input.txt` 和 `expected.txt`。可选的 `checks/` 目录放同名的 `*.in` 与 `*.out`，用于额外的正确性检查。跨成员的用例 ID 需要唯一。原来的 `run.py` 仍可单独运行 M0 的基础回归。
+
 ## 首次测量
 
 逻辑 CPU 0，AMD Ryzen 7 8845HS。完整逐轮结果、工具版本、JAR 哈希和部分 IR 指令计数见 [baseline.json](baseline.json)。

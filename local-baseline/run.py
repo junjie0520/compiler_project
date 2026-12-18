@@ -42,9 +42,9 @@ def run(*command, stdin=None):
         ) from error
 
 
-def compile_spl(jar, source, executable):
+def compile_spl(jar, source, executable, *, jvm_options=()):
     ir = executable.with_suffix(".ll")
-    ir.write_bytes(run("java", "-Xmx128m", "-cp", f"{jar}:{ANTLR}", "Main", "--emit-ir", source))
+    ir.write_bytes(run("java", "-Xmx128m", *jvm_options, "-cp", f"{jar}:{ANTLR}", "Main", "--emit-ir", source))
     run("opt-19", "-passes=verify", "-disable-output", ir)
     run("clang-19", "-O0", ir, RUNTIME, "-o", executable)
     return ir

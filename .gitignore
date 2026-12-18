@@ -1,3 +1,7 @@
 *.class
 target/*
 /scripts/__pycache__/*
+*.in
+*.out
+*.txt
+*.spl
