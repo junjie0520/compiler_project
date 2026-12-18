@@ -197,12 +197,11 @@ public final class Lowering {
         public Void visitIfStmt(Splc.IfStmtContext ctx) {
             ensureOpenBlock();
             Splc.IfStatementContext statement = ctx.ifStatement();
-            Value condition = emitCondition(statement.expression(), "if condition");
             BasicBlock thenBlock = newBlock("if.then");
             boolean hasElse = statement.block().size() > 1;
             BasicBlock elseBlock = hasElse ? newBlock("if.else") : null;
             BasicBlock mergeBlock = newBlock("if.end");
-            builder.createCondBr(condition, thenBlock, hasElse ? elseBlock : mergeBlock);
+            emitConditionBranch(statement.expression(), thenBlock, hasElse ? elseBlock : mergeBlock, "if condition");
 
             builder.positionAtEnd(thenBlock);
             emitScopedBlock(statement.block(0));
@@ -225,8 +224,7 @@ public final class Lowering {
             branchIfOpen(condBlock);
 
             builder.positionAtEnd(condBlock);
-            Value condition = emitCondition(ctx.whileStatement().expression(), "while condition");
-            builder.createCondBr(condition, bodyBlock, exitBlock);
+            emitConditionBranch(ctx.whileStatement().expression(), bodyBlock, exitBlock, "while condition");
 
             builder.positionAtEnd(bodyBlock);
             emitScopedBlock(ctx.whileStatement().block());
@@ -271,8 +269,36 @@ public final class Lowering {
             symbols.exitScope();
         }
 
+        /** Routes short-circuit conditions directly to their successors. */
+        private void emitConditionBranch(Splc.ExpressionContext expression, BasicBlock ifTrue, BasicBlock ifFalse,
+                                         String context) {
+            if (expression instanceof Splc.ParenExprContext paren) {
+                emitConditionBranch(paren.expression(), ifTrue, ifFalse, context);
+            } else if (expression instanceof Splc.UnaryExprContext unary && unary.op.getType() == Splc.NOT) {
+                emitConditionBranch(unary.expression(), ifFalse, ifTrue, "unary operator");
+            } else if (expression instanceof Splc.AndExprContext and) {
+                BasicBlock rhs = newBlock("logic.rhs");
+                emitConditionBranch(and.expression(0), rhs, ifFalse, "logical operand");
+                builder.positionAtEnd(rhs);
+                emitConditionBranch(and.expression(1), ifTrue, ifFalse, "logical operand");
+            } else if (expression instanceof Splc.OrExprContext or) {
+                BasicBlock rhs = newBlock("logic.rhs");
+                emitConditionBranch(or.expression(0), ifTrue, rhs, "logical operand");
+                builder.positionAtEnd(rhs);
+                emitConditionBranch(or.expression(1), ifTrue, ifFalse, "logical operand");
+            } else {
+                builder.createCondBr(emitCondition(expression, context), ifTrue, ifFalse);
+            }
+        }
+
         /** SPL conditions are integers. LLVM branch conditions are i1. */
         private Value emitCondition(Splc.ExpressionContext expression, String context) {
+            if (expression instanceof Splc.RelExprContext ctx) {
+                return emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType());
+            }
+            if (expression instanceof Splc.EqExprContext ctx) {
+                return emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType());
+            }
             Value value = requireInt(emitValue(expression), context);
             return builder.createICmp(Predicate.NE, value, i32(0));
         }
@@ -334,10 +360,10 @@ public final class Lowering {
                 return emitBinaryInt(opcode, ctx.expression(0), ctx.expression(1));
             }
             if (expression instanceof Splc.RelExprContext ctx) {
-                return emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType());
+                return intValue(builder.createZExt(emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType())));
             }
             if (expression instanceof Splc.EqExprContext ctx) {
-                return emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType());
+                return intValue(builder.createZExt(emitComparison(ctx.expression(0), ctx.expression(1), ctx.op.getType())));
             }
             if (expression instanceof Splc.PowExprContext ctx) {
                 Value left = requireInt(emitValue(ctx.expression(0)), "power operator");
@@ -415,8 +441,8 @@ public final class Lowering {
             return intValue(builder.createBinary(opcode, left, right));
         }
 
-        private TypedValue emitComparison(Splc.ExpressionContext leftExpression,
-                                          Splc.ExpressionContext rightExpression, int operator) {
+        private Value emitComparison(Splc.ExpressionContext leftExpression,
+                                     Splc.ExpressionContext rightExpression, int operator) {
             Value left = requireInt(emitValue(leftExpression), "comparison");
             Value right = requireInt(emitValue(rightExpression), "comparison");
             Predicate predicate = switch (operator) {
@@ -428,7 +454,7 @@ public final class Lowering {
                 case Splc.NEQ -> Predicate.NE;
                 default -> throw new IllegalStateException("unknown comparison operator");
             };
-            return intValue(builder.createZExt(builder.createICmp(predicate, left, right)));
+            return builder.createICmp(predicate, left, right);
         }
 
         private TypedValue load(TypedValue address) {

@@ -65,7 +65,7 @@ public final class Pipeline { // 优化流水线入口
         boolean changed = false; // 记录组内变化
         changed |= new LoopCanonicalize().run(module); // 规范化循环
         changed |= new LICM().run(module); // 外提不变量
-        changed |= new LoopStrengthReduce().run(module); // 削弱归纳变量
+        //changed |= new LoopStrengthReduce().run(module); // 削弱归纳变量
         changed |= new LoopUnroll().run(module); // 展开循环
         return changed; // 返回变化结果
     } // 结束循环组

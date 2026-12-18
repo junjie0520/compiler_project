@@ -68,6 +68,8 @@ public final class Mem2Reg {
         DominatorTree tree = new DominatorTree(cfg);
         DominanceFrontier frontier = new DominanceFrontier(cfg, tree);
         slots.removeIf(slot -> !planPhis(slot, entry, cfg, frontier));
+        slots.removeIf(slot -> slot.phiBlocks.stream()
+                .anyMatch(header -> hasStoreFreeBackEdge(slot, header, cfg, tree)));
         if (slots.isEmpty()) return false;
         Set<Slot> promoted = new HashSet<>(slots);
         accesses.values().removeIf(slot -> !promoted.contains(slot));
@@ -126,6 +128,32 @@ public final class Mem2Reg {
             }
         }
         return true;
+    }
+
+    private static boolean hasStoreFreeBackEdge(Slot slot, BasicBlock header, CFGraph cfg, DominatorTree tree) {
+        if (slot.definitions.contains(header)) return false;
+
+        // At -O0, a loop Phi can copy an unchanged value through stack slots on each iteration.
+        // Start at the sources of back edges and look for a path to the header without a store.
+        Deque<BasicBlock> pending = new ArrayDeque<>();
+        Set<BasicBlock> visited = new HashSet<>();
+        for (BasicBlock predecessor : cfg.predecessors(header)) {
+            if (tree.dominates(header, predecessor) && visited.add(predecessor)) {
+                pending.addLast(predecessor);
+            }
+        }
+        while (!pending.isEmpty()) {
+            BasicBlock block = pending.removeFirst();
+            if (block == header) return true;
+            if (slot.definitions.contains(block)) continue;
+            // A reachable predecessor of a dominated block is also dominated until we hit the header.
+            for (BasicBlock predecessor : cfg.predecessors(block)) {
+                if (cfg.isReachable(predecessor) && visited.add(predecessor)) {
+                    pending.addLast(predecessor);
+                }
+            }
+        }
+        return false;
     }
 
     private static void rename(BasicBlock entry, CFGraph cfg, DominatorTree tree,

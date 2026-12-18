@@ -25,11 +25,17 @@ class Case:
     checks: tuple[tuple[Path, Path], ...] = ()
 
 
-def discover_cases():
-    cases = [Case("sample", "public", EXAMPLES / "sample.spl", CASES / "sample.c",
-                  EXAMPLES / "sample.stdin", EXAMPLES / "sample.stdout")]
-    seen = {"sample"}
-    for owner in ("a", "b", "c"):
+def discover_cases(suite):
+    cases = []
+    groups = ()
+    if suite != "workloads":
+        cases.append(Case("sample", "public", EXAMPLES / "sample.spl", CASES / "sample.c",
+                          EXAMPLES / "sample.stdin", EXAMPLES / "sample.stdout"))
+        groups = ("a", "b", "c")
+    if suite != "diagnostics":
+        groups += ("workloads",)
+    seen = {case.id for case in cases}
+    for owner in groups:
         group = HERE / "bench" / owner
         for directory in sorted(group.iterdir()) if group.is_dir() else ():
             if not directory.is_dir() or directory.name.startswith("."):
@@ -48,6 +54,8 @@ def discover_cases():
             if {path.stem for path in inputs} != {path.stem for path in outputs}:
                 raise ValueError(f"every .in must have a matching .out in {check_dir}")
             cases.append(Case(case_id, owner, *files, tuple((path, path.with_suffix(".out")) for path in inputs)))
+    if not cases:
+        raise ValueError(f"no benchmarks found for suite: {suite}")
     return cases
 
 
@@ -108,6 +116,8 @@ def main():
     parser.add_argument("--candidate", type=lambda path: Path(path).resolve(), default=ROOT / "target/project.jar")
     parser.add_argument("--candidate-revision", help="Revision used to build the candidate JAR, if known")
     parser.add_argument("--opt", help="Candidate JVM spl.opt override, such as none, cfg, loop or cfg,loop")
+    parser.add_argument("--suite", choices=("diagnostics", "workloads", "all"), default="diagnostics",
+                        help="Select the benchmark suite (default: diagnostics)")
     parser.add_argument("--case", action="append", help="Run only this case id. May be repeated")
     parser.add_argument("--list", action="store_true", help="List discovered benchmarks and exit")
     parser.add_argument("--rounds", type=int, default=10)
@@ -116,7 +126,7 @@ def main():
     args = parser.parse_args()
 
     try:
-        cases = discover_cases()
+        cases = discover_cases(args.suite)
     except ValueError as error:
         parser.error(str(error))
     if args.case:
@@ -145,6 +155,7 @@ def main():
     os.sched_setaffinity(0, {cpu})
     options = () if args.opt is None else (f"-Dspl.opt={args.opt}",)
     report = {
+        "suite": args.suite,
         "workspace_head": run("git", "-C", ROOT, "rev-parse", "HEAD").decode().strip(),
         "workspace_source_dirty": bool(run("git", "-C", ROOT, "status", "--porcelain", "--", "src")),
         "original_revision": revision.read_text().strip(),

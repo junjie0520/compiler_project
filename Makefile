@@ -45,7 +45,7 @@ check-data:
 	$(PYTHON) scripts/protocol_selftest.py
 	$(PYTHON) scripts/local_test.py --check-only
 test: build check-data
-	python3 -B local-baseline/bench.py --json /tmp/project6-bench.json
+	python3 -B local-baseline/bench.py --suite workloads --json /tmp/project6-workloads.json
 test-public: test
 ir: build
 	$(JAVA) -Xmx128m -cp "target/project.jar:$(ANTLR_JAR)" Main --emit-ir "$(SOURCE)"

@@ -26,7 +26,34 @@ python3 -B local-baseline/run.py --candidate target/project.jar --json /tmp/proj
 | aggregates | 2 | 结构体数组字段、多维数组、同址及异址数组实参 |
 | 官方公开样例 | 1 | 循环中的整数运算及取模，使用官方预期输出 |
 
-## 多方向基准测试
+## 综合工作负载
+
+在项目根目录执行下面两条命令即可用完整程序比较候选编译器、M0 和等价 C。
+
+```bash
+make build
+python3 -B local-baseline/bench.py --suite workloads --json /tmp/project6-workloads.json
+```
+
+| 用例 | 程序做什么 | 校验输出 |
+|---|---|---|
+| `heapsort` | 对包含负数和重复值的 65,536 个整数建堆并排序 | 有序性、上中位数、顺序校验值 |
+| `graph_bfs` | 在有两个互不连通分量的有向图上做多源 BFS | 总到达数、最远距离、距离校验值 |
+| `edit_distance` | 计算多对符号序列的 Levenshtein 编辑距离 | 距离之和、最后一对的距离 |
+| `pattern_search` | 建立 KMP 前缀表，在同一文本中查找多个模式，计入重叠匹配 | 匹配数、位置校验值 |
+| `range_queries` | 对带符号整数数组交替进行点更新和区间求和 | 查询数、最终总和、查询校验值 |
+
+各用例有一组计时输入和三组小规模检查。数据按种子确定生成，计时包含程序的初始化、计算和输出。两份 SPL 编译结果都先经 LLVM 验证。原始 SPL、候选 SPL 和等价 C 都使用 Clang 19 `-O0`，三者都要通过固定的期望输出检查。期望输出可用独立的 Python 实现复核，其中排序使用 Python 排序、字符串匹配使用 `bytes.find`、区间查询使用树状数组。
+
+```bash
+python3 -B local-baseline/bench/workloads/oracle.py
+python3 -B local-baseline/bench.py --suite workloads --list
+python3 -B local-baseline/bench.py --suite workloads --case graph_bfs --rounds 3
+```
+
+用例的输入上限取决于静态数组大小。堆排序最多 65,536 项，BFS 每个分量最多 4,096 个顶点，编辑距离每条序列最长 256，模式搜索文本最长 65,536 且模式最长 512，区间查询最多 32,768 项。生成数据的种子在 `0..65520` 内，模式搜索的字母表为 `1..256`。这些用例覆盖给定输入范围内的工作负载。
+
+## 优化诊断基准
 
 在项目根目录执行下面两条命令即可构建并运行整套基准。
 
@@ -61,7 +88,7 @@ python3 -B local-baseline/bench.py --opt cfg,loop --json /tmp/project6-loop.json
 
 `--opt` 只影响候选 JAR。省略时采用 JAR 的默认设置。`--candidate` 可以指定其他 JAR，`--candidate-revision` 可记录该 JAR 的实际来源提交。JSON 也记录当前工作区提交、源码是否有未提交的改动及两个 JAR 的哈希。测量结果用于本机对照。
 
-向 `bench/a/`、`bench/b/` 或 `bench/c/` 添加用例时，每个目录放入 `program.spl`、`reference.c`、`input.txt` 和 `expected.txt`。可选的 `checks/` 目录放同名的 `*.in` 与 `*.out`，用于额外的正确性检查。跨成员的用例 ID 需要唯一。原来的 `run.py` 仍可单独运行 M0 的基础回归。
+向 `bench/a/`、`bench/b/` 或 `bench/c/` 添加诊断用例时，每个目录放入 `program.spl`、`reference.c`、`input.txt` 和 `expected.txt`。综合用例位于 `bench/workloads/`，沿用相同格式。可选的 `checks/` 目录放同名的 `*.in` 与 `*.out`，用于额外的正确性检查。用例 ID 需要唯一。默认执行诊断基准，`--suite all` 会执行两套。原来的 `run.py` 仍可单独运行 M0 的基础回归。
 
 ## 首次测量
 

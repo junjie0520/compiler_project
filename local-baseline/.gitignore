@@ -1,1 +1,6 @@
 /artifacts/
+!/bench/workloads/*/program.spl
+!/bench/workloads/*/input.txt
+!/bench/workloads/*/expected.txt
+!/bench/workloads/*/checks/*.in
+!/bench/workloads/*/checks/*.out
