@@ -69,10 +69,10 @@ def build(work, label, flags):
     sp.run(['clang-19','-Wno-override-module','-O0','-shared','-fPIC',path,'-o',so],check=True)
     for name in [*CASES,*FALLBACK]:
         body = ir.split(f'define i32 @{name}(',1)[1].split('}',1)[0]
-        if name == 'indexSum' and label != 'base':
+        if name == 'indexSum' and label in ('auto', 'off'):
             assert 'ashr i64' in body and 'phi i32' not in body
             continue
-        assert ('<4 x i32>' in body) == (label == 'auto' and name in CASES), (label,name)
+        assert ('<4 x i32>' in body) == (label in ('auto', 'vector') and name in CASES), (label,name)
         if label == 'auto' and name == 'copyAdd':
             assert 'icmp ule ptr' in body and 'icmp eq ptr' in body and 'align 4' in body
         if label == 'auto' and name == 'fixed':
@@ -94,7 +94,7 @@ def test():
         work = Path(directory)
         (work/'test.spl').write_text(source())
         libs = [build(work,'base',['-Dspl.opt=none']),build(work,'off',['-Dspl.disableVector=true']),
-                build(work,'auto',[])]
+                build(work,'auto',[]),build(work,'vector',['-Dspl.disablePeriodic=true'])]
         for name in [*CASES,*FALLBACK]:
             funcs = [getattr(lib,name) for lib in libs]
             for fn in funcs:
@@ -109,7 +109,7 @@ def test():
                         buf = array.from_buffer_copy(data)
                         value = fn(ct.byref(buf,a*4),ct.byref(buf,b*4),n,x)
                         results.append((value,bytes(buf)))
-                    assert results[0] == results[1] == results[2], (name,n,x,a,b)
+                    assert all(r == results[0] for r in results[1:]), (name,n,x,a,b)
                     count += 1
         # Equality with one source must not bypass a conflict with the other.
         for n in [-2**31,-1,0,1,3,4,7,15,16,31,32,33,47,63,64,65,127,128,255,256]:
@@ -121,7 +121,7 @@ def test():
                     buf = array.from_buffer_copy(data)
                     value = lib.three(*(ct.byref(buf,i*4) for i in (a,b,c)),n)
                     results.append((value,bytes(buf)))
-                assert results[0] == results[1] == results[2], (n,a,b,c)
+                assert all(r == results[0] for r in results[1:]), (n,a,b,c)
                 count += 1
     print(f'Passed {count} vector differential checks')
 

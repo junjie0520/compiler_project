@@ -11,6 +11,13 @@ JAR = Path(sys.argv[1]).resolve() if len(sys.argv) > 1 else ROOT / 'target/proje
 CP = f"{JAR}:{ROOT}/libs/antlr-4.13.2-complete.jar"
 
 CASES = {
+    'linear': 's=s+i*x-17; t=t-(i+1);',
+    'doubleIndex': 's=s+i+i; t=t+x;',
+    'coupledSum': 's=s+i; t=t+s;',
+    'reversed': 's=i-s;',
+    'square': 's=s+i*i;',
+    'lastValue': 't=i%13-7; s=s+t/3+t%5;',
+    'powerLast': 't=i%4; s=s+t;',
     'periodic': 's=s+(i%5-x)*(i%7);',
     'choices': 'if(i%4<2){s=s+i%3;}else{s=s-i%5;}',
     'twoTerms': 's=s+(i%11-x)/7+(i%11-x)%(-13);',
@@ -42,6 +49,9 @@ def build(directory, optimize):
     if optimize:
         def body(fn):
             return ir.split(f'define i32 @{fn}(', 1)[1].split('}', 1)[0]
+        assert 'ashr i64' in body('linear') and 'phi i32' not in body('linear')
+        assert 'phi i32' not in body('cellSum')
+        assert 'phi i32' in body('coupledSum')
         assert 'srem i64' in body('coupled')
         assert 'srem i64' not in body('unsafe') + body('nonlinear')
         assert 'select i1' in body('choices')
@@ -56,6 +66,14 @@ def source_text():
         return s+t*13+i;
     }}\n""" for name, step in CASES.items())
     source += """
+    int cellSum(int n, int x) {
+        int a[4]; int i=0; a[1]=x;
+        while(i<n){a[1]=a[1]+i; i=i+1;} return a[1]+i;
+    }
+    int zeroTrip(int n, int x) {
+        int a[4]; int i=0; a[1]=17;
+        while(i<n){a[x]=a[x]+i; i=i+1;} return i+a[1];
+    }
     int bump(int a[2], int b[2]) {a[0]=a[0]+1; return b[0];}
     int aliasCase(int n, int x) {
         int a[2]; int b[2]; int i=0; int s=0; a[0]=x; b[0]=n;
@@ -74,13 +92,21 @@ def test():
         directory = Path(tmp)
         (directory / 'test.spl').write_text(source)
         base, fast = build(directory, False), build(directory, True)
-        for name in [*CASES, 'aliasCase']:
+        for name in [*CASES, 'aliasCase', 'cellSum']:
             for n in [-2147483648, -1, *range(140), 511, 999, 2048]:
                 for x in [-2147483648, -1, 0, 1, 99, 990, 991, 2147483647, rng.randrange(991)]:
                     a = getattr(base, name)(n, x)
                     b = getattr(fast, name)(n, x)
                     assert a == b, (name, n, x, a, b)
                     count += 1
+        for n in [-2**31, -1, 0]:
+            assert fast.zeroTrip(n, 2**30) == 17
+        for n in [65535, 65536, 65537, 2**30, 2**31-1]:
+            tri = n*(n-1)//2
+            for x in [-2**31, -3, 0, 2**31-1]:
+                total = x + x*tri - 17*n + (1-tri-n)*13 + n
+                assert fast.linear(n, x) == ctypes.c_int32(total).value
+                assert fast.cellSum(n, x) == ctypes.c_int32(x+tri+n).value
     print(f'Passed {count} differential checks')
 
 

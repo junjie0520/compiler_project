@@ -63,7 +63,7 @@ public final class Pipeline {
 
         // DCE 可能留下空分支。先简化 CFG，再匹配计数循环。
         if (cfg && loop) changed |= runCfg(module);
-        boolean loopsChanged = loop && runLoop(module, scalar);
+        boolean loopsChanged = loop && runLoop(module);
         changed |= loopsChanged;
         if (loopsChanged && memory) runMemory(module);
         if (arith) changed |= new ArithmeticLowering().run(module);
@@ -104,12 +104,9 @@ public final class Pipeline {
         return changed;
     }
 
-    private boolean runLoop(IRModule module, boolean scalar) {
+    private boolean runLoop(IRModule module) {
         boolean changed = new LoopCanonicalize().run(module);
-        boolean moved = new LICM().run(module);
-        changed |= moved;
-        // 外提后的相同地址可在展开前合并，使同址读写能被归约识别。
-        if (moved && scalar) changed |= new GVN().run(module);
+        changed |= new LICM().run(module);
         changed |= new LoopUnroll().runWithReductions(module);
         return changed;
     }

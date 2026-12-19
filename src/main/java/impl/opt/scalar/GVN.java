@@ -124,11 +124,14 @@ public final class GVN { // 基于支配树的全局值编号
                     operands.add(valueNumber(instruction.operand(1))); // 右操作数编号
                     Collections.sort(operands); // 抹平交换顺序
                 } // 结束可交换算术
-                case SUB, ASHR -> { // 有序二元算术
+                case SUB, ASHR, SREM -> { // 有序二元算术
                     if (instruction.operandCount() != 2) return null; // 检查操作数
-                    operands.add(valueNumber(instruction.operand(0))); // 左操作数编号
-                    operands.add(valueNumber(instruction.operand(1))); // 右操作数编号
-                } // 结束减法
+                    // 合并相同的常量取模下标，让嵌套循环的同址读写共享 GEP。
+                    if (opcode == Instruction.Opcode.SREM && (!(instruction.operand(1) instanceof ConstantInt d)
+                            || d.value() == 0 || d.value() == -1)) return null;
+                    operands.add(valueNumber(instruction.operand(0)));
+                    operands.add(valueNumber(instruction.operand(1)));
+                }
                 case ICMP -> { // 整数比较
                     if (instruction.operandCount() != 2) return null; // 检查操作数
                     Instruction.Compare compare = (Instruction.Compare) instruction; // 读取比较指令

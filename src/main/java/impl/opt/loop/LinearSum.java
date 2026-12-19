@@ -94,20 +94,23 @@ final class LinearSum {
         b.positionBefore(pre.terminator());
         Value n = p.bound();
         if (n instanceof ConstantInt count && count.value() <= 1) return false;
-        BasicBlock fast = null;
-        if (!(n instanceof ConstantInt)) {
-            fast = pre.function().addBlock("sum.memory");
-            LoopReduction.guard(p, b, b.createICmp(SGT, n, i32(0)), fast);
-            b.positionAtEnd(fast);
-        }
+        // A plain GEP computes a pointer without accessing memory.
         if (ops.size() == 4) address = LoopUnroll.cloneInstruction(b, ops.get(0), Map.of());
+        Value positive = n instanceof ConstantInt ? null : b.createICmp(SGT, n, i32(0));
+        Value end = positive == null ? n : b.createSelect(positive, n, i32(0));
+        bypass(p, Map.of(p.index(), end));
+        b.positionBefore(pre.terminator());
+        if (positive != null) {
+            BasicBlock join = IREditor.splitBefore(pre.terminator(), "sum.exit");
+            BasicBlock fast = pre.function().addBlock("sum.memory");
+            pre.terminator().eraseFromParent();
+            b.positionAtEnd(pre);
+            b.createCondBr(positive, fast, join);
+            b.positionAtEnd(fast);
+            b.positionBefore(b.createBr(join));
+        }
         Value delta = amount == p.index() ? triangle(b, n) : b.createBinary(MUL, n, amount);
         b.createStore(b.createBinary(ADD, b.createLoad(I32, address), delta), address);
-        if (fast == null) bypass(p, Map.of(p.index(), n));
-        else {
-            p.index().addIncoming(fast, n);
-            b.createBr(p.loop().header());
-        }
         return true;
     }
 }

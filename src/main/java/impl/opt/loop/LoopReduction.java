@@ -41,7 +41,8 @@ final class LoopReduction {
                 return true;
             }
         }
-        return !Boolean.getBoolean("spl.disableRecurrence") && ModularRecurrence.reduce(plan, states);
+        if (!Boolean.getBoolean("spl.disableRecurrence") && ModularRecurrence.reduce(plan, states)) return true;
+        return !Boolean.getBoolean("spl.disableCycleProbe") && CycleProbe.tryProbe(plan, states);
     }
 
     static int include(int period, int divisor, int limit) {
