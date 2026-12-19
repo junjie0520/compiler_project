@@ -26,38 +26,6 @@ python3 -B local-baseline/run.py --candidate target/project.jar --json /tmp/proj
 | aggregates | 2 | 结构体数组字段、多维数组、同址及异址数组实参 |
 | 官方公开样例 | 1 | 循环中的整数运算及取模，使用官方预期输出 |
 
-## 综合工作负载
-
-在项目根目录执行下面两条命令即可用完整程序比较候选编译器、M0 和等价 C。
-
-```bash
-make build
-python3 -B local-baseline/bench.py --suite workloads --json /tmp/project6-workloads.json
-```
-
-用例按应用方向和语言特性设计，用于覆盖整个编译流程，而不是针对单个优化 Pass：
-
-| 用例 | 方向 | 主要覆盖 |
-|---|---|---|
-| `sort_search` | 排序与查找 | 递归快速排序、数组参数、负数、带符号除法/取模、逻辑短路与取反、二分查找 |
-| `graph_routes` | 图最短路径 | 二维数组、数组参数、Dijkstra、函数调用、大常量、循环与分支 |
-| `knapsack_dp` | 动态规划 | 一维 DP、数组参数、嵌套循环、逆序更新、条件分支 |
-| `queens` | 回溯搜索 | 递归、全局标量/数组、逻辑短路、提前返回、嵌套块 |
-| `text_hash` | 序列与文本处理 | 滚动哈希、数组参数、函数修改全局校验和、模运算 |
-| `numbers` | 数论 | 素数筛、GCD/LCM、`^` 幂运算、带符号除法/取模、全局变量 |
-| `records` | 结构体与语言语义 | `struct` 值参数与按值语义、结构体数组、数组字段、全局结构体、作用域遮蔽、短路副作用、赋值表达式 |
-| `filters` | 数组处理与别名 | 全局/局部数组参数、同一数组作为两个实参、别名下的读写顺序、带符号除法 |
-
-各用例有一组计时输入和三组以上小规模检查。数据按种子确定生成，计时包含初始化、计算和输出。两份 SPL 编译结果都先经 LLVM 验证。原始 SPL、候选 SPL 和等价 C 都使用 Clang 19 `-O0`，三者都要通过固定的期望输出检查。期望输出可用独立的 Python 实现复核：
-
-```bash
-python3 -B local-baseline/bench/workloads/oracle.py
-python3 -B local-baseline/bench.py --suite workloads --list
-python3 -B local-baseline/bench.py --suite workloads --case sort_search --rounds 3
-```
-
-输入上限取决于静态数组大小：排序 16,384 项，图 64 个顶点，背包 256 件物品、容量 2,048，N 皇后棋盘 0–12，文本 32,768，筛选上限 100,000，记录 64 条，滤波 32,768 项。生成数据的种子在 `0..65520` 内。这些用例覆盖给定输入范围内的工作负载。
-
 ## 优化诊断基准
 
 在项目根目录执行下面两条命令即可构建并运行整套基准。
