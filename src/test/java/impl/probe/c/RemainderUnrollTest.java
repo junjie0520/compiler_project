@@ -15,7 +15,7 @@ import org.antlr.v4.runtime.CharStreams;
 import org.antlr.v4.runtime.CommonTokenStream;
 
 /** Inspect the unrolled loop before arithmetic lowering obscures the original divisions. */
-public final class PairedRemainderTest {
+public final class RemainderUnrollTest {
     public static void main(String[] args) {
         String source = """
                 int residues(int n) {
@@ -41,12 +41,19 @@ public final class PairedRemainderTest {
         new InstCombine().run(module);
         new LoopUnroll().run(module);
         BasicBlock residues = group(module, "residues");
-        if (count(residues, Instruction.Opcode.SELECT) != 6 || count(residues, Instruction.Opcode.SREM) != 0)
-            throw new AssertionError("expected three wrapping counters");
+        if (count(residues, Instruction.Opcode.SELECT) != 0 || count(residues, Instruction.Opcode.SREM) != 6)
+            throw new AssertionError("expected two copies of each remainder");
         BasicBlock shared = group(module, "shared");
         if (count(shared, Instruction.Opcode.SELECT) != 0 || count(shared, Instruction.Opcode.SREM) != 4)
             throw new AssertionError("leave shared quotients and powers of two for arithmetic lowering");
-        if (group(module, "carried") != null) throw new AssertionError("keep dependent remainder chains scalar");
+        BasicBlock carried = group(module, "carried");
+        if (carried == null || count(carried, Instruction.Opcode.SREM) != 6)
+            throw new AssertionError("expected two sequential copies of the dependent chain");
+        var remainders = carried.instructions().stream().filter(i -> i.opcode() == Instruction.Opcode.SREM).toList();
+        if (!(remainders.get(5).operand(0) instanceof Instruction lastAdd)
+                || !(lastAdd.operand(0) instanceof Instruction firstAdd)
+                || firstAdd.operand(0) != remainders.get(2))
+            throw new AssertionError("second iteration must consume the first iteration's result");
         System.out.print(new IRPrinter().print(module));
     }
 

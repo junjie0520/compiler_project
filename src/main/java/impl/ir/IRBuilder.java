@@ -4,6 +4,7 @@ import java.util.ArrayList;
 import java.util.List;
 import java.util.Objects;
 
+import static impl.ir.IRType.Vector.I32X4;
 import static impl.ir.IRType.Scalar.I1;
 import static impl.ir.IRType.Scalar.I32;
 import static impl.ir.IRType.Scalar.I64;
@@ -27,12 +28,12 @@ public final class IRBuilder {
         inst = null;
     }
 
-    public void positionBefore(Instruction target){
-        BasicBlock target_block = target.parent();
-        if(target.parent()==null) throw new IllegalStateException("no insertion block");
-        requireLocalBlock(target_block);
-        target_block.checkedAnchorIndex(target);
-        block = target_block;
+    public void positionBefore(Instruction target) {
+        BasicBlock targetBlock = target.parent();
+        if (targetBlock == null) throw new IllegalStateException("no insertion block");
+        requireLocalBlock(targetBlock);
+        targetBlock.checkedAnchorIndex(target);
+        block = targetBlock;
         inst = target;
     }
 
@@ -42,14 +43,53 @@ public final class IRBuilder {
     }
 
     public Instruction createBinary(Instruction.Opcode opcode, Value left, Value right) {
-        switch (opcode) { // 检查算术操作码
-            case ADD, SUB, MUL, SDIV, SREM, AND, ASHR -> { } // 允许算术右移
-            default -> throw new IllegalArgumentException("expected an integer arithmetic opcode"); // 拒绝其他操作
-        }
-        IRType type = (opcode == MUL || opcode == ASHR) && left.type() == I64 ? I64 : I32;
-        requireType(left, type);
+        IRType type = left.type();
+        boolean allowWide = switch (opcode) {
+            case ADD, MUL, ASHR, SREM -> true;
+            case SUB, SDIV, AND -> false;
+            default -> throw new IllegalArgumentException("expected an integer arithmetic opcode");
+        };
+        if (type != I32X4 && !(allowWide && type == I64)) requireType(left, I32);
         requireType(right, type);
         return new Instruction(insertionBlock(), inst, opcode, type, List.of(left, right));
+    }
+
+    public Instruction createPointerEq(Value left, Value right) {
+        return pointerComparison(PTR_EQ, left, right);
+    }
+
+    public Instruction createPointerLE(Value left, Value right) {
+        return pointerComparison(PTR_LE, left, right);
+    }
+
+    private Instruction pointerComparison(Instruction.Opcode opcode, Value left, Value right) {
+        requireType(left, PTR);
+        requireType(right, PTR);
+        return new Instruction(insertionBlock(), inst, opcode, I1, List.of(left, right));
+    }
+
+    public Instruction createInsertFirst(Value value) {
+        requireType(value, I32);
+        return new Instruction(insertionBlock(), inst, INSERT, I32X4,
+                List.of(new ZeroInitializer(I32X4), value, ConstantInt.i32(0)));
+    }
+
+    public Instruction createBroadcast(Value value) {
+        return createShuffle(createInsertFirst(value), VectorConstant.splat(0));
+    }
+
+    public Instruction createShuffle(Value vector, VectorConstant mask) {
+        requireType(vector, I32X4);
+        for (int i = 0; i < 4; i++) {
+            if (mask.lane(i) < 0 || mask.lane(i) >= 4) throw new IllegalArgumentException("invalid lane");
+        }
+        return new Instruction(insertionBlock(), inst, SHUFFLE, I32X4,
+                List.of(vector, new ZeroInitializer(I32X4), mask));
+    }
+
+    public Instruction createExtractFirst(Value vector) {
+        requireType(vector, I32X4);
+        return new Instruction(insertionBlock(), inst, EXTRACT, I32, List.of(vector, ConstantInt.i32(0)));
     }
 
     public Instruction.Compare createICmp(Instruction.Predicate predicate, Value left, Value right) {

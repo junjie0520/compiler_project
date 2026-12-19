@@ -13,7 +13,6 @@ import impl.ir.Value;
 
 import java.util.ArrayList;
 import java.util.List;
-import java.util.Set;
 
 /** Converts direct tail recursion over i32 parameters into a loop with parameter phis. */
 public final class TailRecursion {
@@ -29,9 +28,7 @@ public final class TailRecursion {
     }
 
     private static boolean eligible(Function function, CallGraph callGraph) {
-        if (!callGraph.isRecursive(function)) return false;
-        Set<Function> component = callGraph.recursiveComponent(function);
-        if (component.size() != 1 || !component.contains(function)) return false;
+        if (callGraph.recursiveComponent(function).size() != 1) return false;
         if (function.returnType() != IRType.Scalar.I32) return false;
         for (Function.Parameter parameter : function.parameters()) {
             if (parameter.type() != IRType.Scalar.I32) return false;

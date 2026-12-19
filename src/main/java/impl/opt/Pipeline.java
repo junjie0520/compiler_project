@@ -1,104 +1,116 @@
-package impl.opt; // 优化流水线包
+package impl.opt;
 
-import impl.ir.IRModule; // IR模块
-import impl.opt.arith.ArithmeticLowering; // 算术下探
-import impl.opt.call.Inliner; // 函数内联
-import impl.opt.call.TailRecursion; // 尾递归消除
-import impl.opt.cfg.DCE; // 死代码消除
-import impl.opt.cfg.SimplifyCFG; // 控制流简化
-import impl.opt.loop.LICM; // 循环不变量外提
-import impl.opt.loop.LoopCanonicalize; // 循环规范化
-import impl.opt.loop.LoopStrengthReduce; // 循环强度削弱
-import impl.opt.loop.LoopUnroll; // 循环展开
-import impl.opt.memory.DSE; // 死存储消除
-import impl.opt.memory.GlobalPromotion; // 全局变量提升
-import impl.opt.memory.LoadElimination; // 冗余加载消除
-import impl.opt.scalar.GVN; // 全局值编号
-import impl.opt.scalar.InstCombine; // 局部指令化简
-import impl.opt.scalar.SCCP; // 稀疏常量传播
+import impl.ir.IRModule;
+import impl.opt.arith.ArithmeticLowering;
+import impl.opt.call.Inliner;
+import impl.opt.call.TailRecursion;
+import impl.opt.cfg.DCE;
+import impl.opt.cfg.SimplifyCFG;
+import impl.opt.loop.LICM;
+import impl.opt.loop.LoopCanonicalize;
+import impl.opt.loop.LoopUnroll;
+import impl.opt.memory.DSE;
+import impl.opt.memory.GlobalPromotion;
+import impl.opt.memory.LoadElimination;
+import impl.opt.memory.LoopMemoryPromotion;
+import impl.opt.scalar.GVN;
+import impl.opt.scalar.InstCombine;
+import impl.opt.scalar.SCCP;
 
-import java.util.Arrays; // 数组工具
-import java.util.List; // 列表接口
-import java.util.Set; // 集合接口
+import java.util.Arrays;
+import java.util.List;
+import java.util.Set;
 
-public final class Pipeline { // 优化流水线入口
+/** 各组开关只决定是否执行，执行顺序由数据依赖决定。 */
+public final class Pipeline {
     private static final Set<String> KNOWN =
-            Set.of("scalar", "cfg", "call", "memory", "global", "loop", "arith"); // 已注册组
+            Set.of("scalar", "cfg", "call", "memory", "global", "loop", "arith");
 
-    public void run(IRModule module) { // 执行优化流水线
-        optimize(module); // 忽略变化结果
-    } // 结束流水线入口
+    public void run(IRModule module) {
+        optimize(module);
+    }
 
-    public boolean optimize(IRModule module) { // 执行并报告变化
+    public boolean optimize(IRModule module) {
         String groups = System.getProperty("spl.opt",
-                "scalar,cfg,call,memory,global,loop,arith"); // 读取组开关
-        List<String> enabled = Arrays.stream(groups.split(",")) // 拆分开关
-                .map(String::trim) // 去除空白
-                .filter(group -> !group.isEmpty()) // 过滤空项
-                .toList(); // 转为列表
-        if (enabled.contains("none")) return false; // 关闭全部优化
-        for (String group : enabled) { // 校验组名称
-            if (!KNOWN.contains(group)) { // 遇到未注册组
-                throw new IllegalArgumentException("unknown optimization group: " + group); // 报告缺失组
-            } // 结束组校验
-        } // 结束名称遍历
-        boolean changed = false; // 累计实际变化
-        if (enabled.contains("scalar")) changed |= runScalar(module); // 首轮标量优化
-        if (enabled.contains("cfg")) changed |= runCfg(module); // 首轮控制流优化
-        if (enabled.contains("call")) changed |= runCall(module); // 尾递归与内联
-        if (enabled.contains("scalar")) changed |= runScalar(module); // 调用改写后的标量清理
-        if (enabled.contains("memory")) changed |= runMemory(module); // 访存转发与死存储
-        if (enabled.contains("cfg")) changed |= runCfg(module); // 访存改写后的控制流清理
-        if (enabled.contains("global")) changed |= new GlobalPromotion().run(module); // 全局标量提升
-        if (enabled.contains("loop") && runLoop(module)) {
-            changed = true;
-            // 展开后相邻迭代位于同一块，原来跨迭代的写后读现在可以直接转发。
-            if (enabled.contains("memory")) runMemory(module);
+                "scalar,cfg,call,memory,global,loop,arith");
+        List<String> enabled = Arrays.stream(groups.split(","))
+                .map(String::trim)
+                .filter(group -> !group.isEmpty())
+                .toList();
+        if (enabled.contains("none")) return false;
+        for (String group : enabled) {
+            if (!KNOWN.contains(group)) {
+                throw new IllegalArgumentException("unknown optimization group: " + group);
+            }
         }
-        if (enabled.contains("arith")) changed |= new ArithmeticLowering().run(module); // 算术下探
-        boolean cleanup = enabled.contains("call") || enabled.contains("memory")
-                || enabled.contains("global") || enabled.contains("loop")
-                || enabled.contains("arith"); // 是否需要末轮清理
-        if (cleanup && enabled.contains("scalar")) changed |= runScalar(module); // 末轮标量清理
-        if (cleanup && enabled.contains("cfg")) changed |= runCfg(module); // 末轮控制流清理
-        return changed; // 返回变化标记
-    } // 结束流水线执行
+        boolean scalar = enabled.contains("scalar");
+        boolean cfg = enabled.contains("cfg");
+        boolean call = enabled.contains("call");
+        boolean memory = enabled.contains("memory");
+        boolean global = enabled.contains("global");
+        boolean loop = enabled.contains("loop");
+        boolean arith = enabled.contains("arith");
 
-    private boolean runScalar(IRModule module) { // 执行标量组
-        boolean changed = false; // 记录组内变化
-        changed |= new SCCP().run(module); // 条件常量传播
-        changed |= new InstCombine().run(module); // 局部代数化简
-        changed |= new GVN().run(module); // 全局值编号
-        return changed; // 返回变化结果
-    } // 结束标量组
+        // 内联和访存转发会暴露新的常量、公共表达式和不可达分支。
+        boolean changed = false;
+        if (scalar) changed |= runScalar(module);
+        if (cfg) changed |= runCfg(module);
+        if (call) changed |= runCall(module);
+        if (scalar) changed |= runScalar(module);
+        if (memory) changed |= runMemory(module);
+        if (cfg) changed |= runCfg(module);
+        if (global) changed |= new GlobalPromotion().run(module);
 
-    private boolean runCfg(IRModule module) { // 执行控制流组
-        boolean changed = false; // 记录组内变化
-        changed |= new SimplifyCFG().run(module); // 简化控制流图
-        changed |= new DCE().run(module); // 删除无用指令
-        return changed; // 返回变化结果
-    } // 结束控制流组
+        // DCE 可能留下空分支。先简化 CFG，再匹配计数循环。
+        if (cfg && loop) changed |= runCfg(module);
+        boolean loopsChanged = loop && runLoop(module, scalar);
+        changed |= loopsChanged;
+        if (loopsChanged && memory) runMemory(module);
+        if (arith) changed |= new ArithmeticLowering().run(module);
 
-    private boolean runCall(IRModule module) { // 执行调用组
-        boolean changed = false; // 记录组内变化
-        changed |= new TailRecursion().run(module); // 直接尾递归转循环
-        changed |= new Inliner().run(module); // 小函数内联
-        return changed; // 返回变化结果
-    } // 结束调用组
+        // 展开后相邻迭代位于同一块。先用 GVN 合并地址，再提升循环内存状态。
+        boolean cleanup = call || memory || global || loop || arith;
+        if (cleanup && scalar) changed |= runScalar(module);
+        if (loopsChanged && memory && !Boolean.getBoolean("spl.disableLoopMemory")) {
+            changed |= new LoopMemoryPromotion().run(module);
+        }
+        if (cleanup && cfg) changed |= runCfg(module);
+        return changed;
+    }
 
-    private boolean runMemory(IRModule module) { // 执行访存组
-        boolean changed = false; // 记录组内变化
-        changed |= new LoadElimination().run(module); // 转发与冗余加载消除
-        changed |= new DSE().run(module); // 删除被覆盖的写
-        return changed; // 返回变化结果
-    } // 结束访存组
+    // 用 |= 累计是否有变化，避免短路求值跳过后续 Pass。
+    private boolean runScalar(IRModule module) {
+        boolean changed = new SCCP().run(module);
+        changed |= new InstCombine().run(module);
+        changed |= new GVN().run(module);
+        return changed;
+    }
 
-    private boolean runLoop(IRModule module) { // 执行循环组
-        boolean changed = false; // 记录组内变化
-        changed |= new LoopCanonicalize().run(module); // 规范化循环
-        changed |= new LICM().run(module); // 外提不变量
-        //changed |= new LoopStrengthReduce().run(module); // 削弱归纳变量
-        changed |= new LoopUnroll().run(module); // 展开循环
-        return changed; // 返回变化结果
-    } // 结束循环组
-} // 结束流水线
+    private boolean runCfg(IRModule module) {
+        boolean changed = new SimplifyCFG().run(module);
+        changed |= new DCE().run(module);
+        return changed;
+    }
+
+    private boolean runCall(IRModule module) {
+        boolean changed = new TailRecursion().run(module);
+        changed |= new Inliner().run(module);
+        return changed;
+    }
+
+    private boolean runMemory(IRModule module) {
+        boolean changed = new LoadElimination().run(module);
+        changed |= new DSE().run(module);
+        return changed;
+    }
+
+    private boolean runLoop(IRModule module, boolean scalar) {
+        boolean changed = new LoopCanonicalize().run(module);
+        boolean moved = new LICM().run(module);
+        changed |= moved;
+        // 外提后的相同地址可在展开前合并，使同址读写能被归约识别。
+        if (moved && scalar) changed |= new GVN().run(module);
+        changed |= new LoopUnroll().runWithReductions(module);
+        return changed;
+    }
+}

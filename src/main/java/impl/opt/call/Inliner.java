@@ -27,16 +27,7 @@ import java.util.Map;
 public final class Inliner {
     public boolean run(IRModule module) {
         CallGraph callGraph = new CallGraph(module);
-        SideEffectAnalysis effects = SideEffectAnalysis.analyze(module, callGraph);
-        InlinePlan plan = InlinePlan.build(module, callGraph, effects);
-        return run(module, plan, callGraph);
-    }
-
-    public boolean run(IRModule module, InlinePlan plan) {
-        return run(module, plan, new CallGraph(module));
-    }
-
-    private boolean run(IRModule module, InlinePlan plan, CallGraph callGraph) {
+        InlinePlan plan = InlinePlan.build(module, callGraph);
         boolean changed = false;
         Map<Function, Integer> callerGrowth = new HashMap<>();
         for (InlinePlan.Candidate planned : plan.candidates()) {
@@ -49,7 +40,7 @@ public final class Inliner {
                     : Math.max(0, candidate.calleeInstructions() - 2);
             int used = callerGrowth.getOrDefault(candidate.caller(), 0);
             if (used + growth > InlinePlan.MAX_CALLER_GROWTH) continue;
-            boolean inlined = multiBlock ? inlineMultiBlock(module, candidate) : inlineStraightLine(module, candidate);
+            boolean inlined = multiBlock ? inlineMultiBlock(candidate) : inlineStraightLine(candidate);
             if (!inlined) continue;
             callerGrowth.put(candidate.caller(), used + growth);
             changed = true;
@@ -57,7 +48,7 @@ public final class Inliner {
         return changed;
     }
 
-    private boolean inlineStraightLine(IRModule module, InlinePlan.Candidate candidate) {
+    private boolean inlineStraightLine(InlinePlan.Candidate candidate) {
         Function caller = candidate.caller();
         Function callee = candidate.callee();
         Instruction.Call call = candidate.call();
@@ -83,7 +74,7 @@ public final class Inliner {
         return true;
     }
 
-    private boolean inlineMultiBlock(IRModule module, InlinePlan.Candidate candidate) {
+    private boolean inlineMultiBlock(InlinePlan.Candidate candidate) {
         Function caller = candidate.caller();
         Function callee = candidate.callee();
         Instruction.Call call = candidate.call();
@@ -209,6 +200,14 @@ public final class Inliner {
                                                 Map<Value, Value> map,
                                                 Map<BasicBlock, BasicBlock> blockMap) {
         return switch (instruction.opcode()) {
+            case INSERT -> builder.createInsertFirst(mapValue(instruction.operand(1), map));
+            case SHUFFLE -> builder.createShuffle(mapValue(instruction.operand(0), map),
+                    (impl.ir.VectorConstant) instruction.operand(2));
+            case EXTRACT -> builder.createExtractFirst(mapValue(instruction.operand(0), map));
+            case PTR_EQ -> builder.createPointerEq(mapValue(instruction.operand(0), map),
+                    mapValue(instruction.operand(1), map));
+            case PTR_LE -> builder.createPointerLE(mapValue(instruction.operand(0), map),
+                    mapValue(instruction.operand(1), map));
             case ADD, SUB, MUL, SDIV, SREM, AND, ASHR ->
                     builder.createBinary(instruction.opcode(),
                             mapValue(instruction.operand(0), map),

@@ -23,7 +23,6 @@ public final class CallGraph {
     private final Map<Function, Set<Function>> callers = new LinkedHashMap<>();
     private final Map<Function, List<Instruction.Call>> callSites = new LinkedHashMap<>();
     private final Map<Function, Set<Function>> recursiveComponents = new HashMap<>();
-    private final Set<Function> recursive = new HashSet<>();
 
     public CallGraph(IRModule module) {
         for (Function function : module.functions()) {
@@ -99,7 +98,6 @@ public final class CallGraph {
             if (isRecursive) {
                 Set<Function> frozen = Collections.unmodifiableSet(component);
                 for (Function f : component) {
-                    recursive.add(f);
                     recursiveComponents.put(f, frozen);
                 }
             }
@@ -119,7 +117,7 @@ public final class CallGraph {
     }
 
     public boolean isRecursive(Function function) {
-        return recursive.contains(function);
+        return recursiveComponents.containsKey(function);
     }
 
     public Set<Function> recursiveComponent(Function function) {

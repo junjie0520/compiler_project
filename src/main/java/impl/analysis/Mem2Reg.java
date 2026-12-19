@@ -1,6 +1,7 @@
 package impl.analysis;
 
 import impl.ir.BasicBlock;
+import impl.ir.ConstantInt;
 import impl.ir.Function;
 import impl.ir.IRBuilder;
 import impl.ir.IRModule;
@@ -81,7 +82,8 @@ public final class Mem2Reg {
         DominanceFrontier frontier = new DominanceFrontier(cfg, tree);
         slots.removeIf(slot -> !planPhis(slot, entry, cfg, frontier));
         slots.removeIf(slot -> slot.phiBlocks.stream()
-                .anyMatch(header -> hasStoreFreeBackEdge(slot, header, cfg, tree)));
+                .anyMatch(header -> hasStoreFreeBackEdge(slot, header, cfg, tree))
+                && (Boolean.getBoolean("spl.disableAccumulator") || !isNestedAccumulator(slot, entry, cfg)));
         if (slots.isEmpty()) return false;
         Set<Slot> promoted = new HashSet<>(slots);
         accesses.values().removeIf(slot -> !promoted.contains(slot));
@@ -140,6 +142,25 @@ public final class Mem2Reg {
             }
         }
         return true;
+    }
+
+    // A skipped inner loop creates a store-free path in the outer loop. Allow it only
+    // for a single unconditional read/update block in a straight-line counted loop.
+    private static boolean isNestedAccumulator(Slot slot, BasicBlock entry, CFGraph cfg) {
+        if (slot.definitions.size() != 2 || !slot.definitions.contains(entry)) return false;
+        for (BasicBlock body : slot.definitions) {
+            if (body == entry || !slot.loadsBeforeStore.contains(body)) continue;
+            if (cfg.predecessors(body).size() != 1 || cfg.successors(body).size() != 1) return false;
+            BasicBlock header = cfg.predecessors(body).get(0);
+            if (cfg.successors(body).get(0) != header || !slot.phiBlocks.contains(header)
+                    || cfg.predecessors(header).size() != 2) return false;
+            // Avoid extra outer-loop copies for unknown or very short inner trips.
+            return header.terminator() instanceof Instruction.Branch br && br.operandCount() == 1
+                    && br.targets().get(0) == body && br.operand(0) instanceof Instruction.Compare test
+                    && test.predicate() == Instruction.Predicate.SLT
+                    && test.operand(1) instanceof ConstantInt bound && bound.value() > 8;
+        }
+        return false;
     }
 
     private static boolean hasStoreFreeBackEdge(Slot slot, BasicBlock header, CFGraph cfg, DominatorTree tree) {

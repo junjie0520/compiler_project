@@ -1,7 +1,6 @@
 package impl.opt.arith; // 算术优化包
 
 import impl.analysis.CFGraph; // 控制流图
-import impl.analysis.DominatorTree; // 支配树
 import impl.ir.BasicBlock; // 基本块定义
 import impl.ir.ConstantInt; // 整型常量
 import impl.ir.Function; // 函数定义
@@ -38,18 +37,14 @@ public final class RangeAnalysis { // 保守有符号区间分析
         } // 结束宽度计算
     } // 结束区间定义
 
-    private final Function function; // 所属函数
     private final CFGraph cfg; // 函数控制流图
-    private final DominatorTree dom; // 函数支配树
-    private final Map<Instruction, IdentityHashMap<Value, Interval>> cache = // 查询缓存
+    private final Map<Value, Interval> cache = // 查询缓存
             new IdentityHashMap<>(); // 按使用点缓存
     private final Set<Value> visiting = // 递归访问标记
             Collections.newSetFromMap(new IdentityHashMap<>()); // 防止循环递归
 
     public RangeAnalysis(Function function) { // 构造单函数分析
-        this.function = function; // 保存目标函数
         this.cfg = new CFGraph(function); // 构建控制流图
-        this.dom = new DominatorTree(cfg); // 构建支配树
     } // 结束构造方法
 
     public Interval rangeAt(Value value, Instruction use) { // 查询使用点区间
@@ -57,27 +52,20 @@ public final class RangeAnalysis { // 保守有符号区间分析
         if (!value.type().equals(I32) && !value.type().equals(I1)) return FULL; // 仅支持整数
         cache.clear(); // 清除旧查询缓存
         visiting.clear(); // 清除访问标记
-        return intervalOf(value, use); // 计算该点区间
+        return intervalOf(value); // 计算该点区间
     } // 结束区间查询
 
-    private Interval intervalOf(Value value, Instruction context) { // 递归计算区间
-        if (context == null || context.parent() == null) return FULL; // 无效使用点
-        IdentityHashMap<Value, Interval> contextCache = cache.get(context); // 读取使用点缓存
-        if (contextCache == null) { // 首次查询该使用点
-            contextCache = new IdentityHashMap<>(); // 创建缓存表
-            cache.put(context, contextCache); // 记录缓存表
-        } // 结束缓存创建
-        Interval cached = contextCache.get(value); // 查询缓存结果
+    private Interval intervalOf(Value value) { // 递归计算区间
+        Interval cached = cache.get(value); // 查询缓存结果
         if (cached != null) return cached; // 命中缓存直接返回
         if (!visiting.add(value)) return FULL; // 循环依赖取全范围
-        Interval base = baseInterval(value, context); // 计算结构区间
-        Interval refined = refine(value, context, base); // 叠加分支事实
+        Interval base = baseInterval(value); // 计算结构区间
         visiting.remove(value); // 移除访问标记
-        contextCache.put(value, refined); // 写入缓存结果
-        return refined; // 返回最终区间
+        cache.put(value, base); // 写入缓存结果
+        return base; // 返回最终区间
     } // 结束区间计算
 
-    private Interval baseInterval(Value value, Instruction context) { // 计算结构区间
+    private Interval baseInterval(Value value) { // 计算结构区间
         if (value instanceof ConstantInt constant) { // 处理整型常量
             if (constant.type().equals(I32) || constant.type().equals(I1)) { // 支持整数类型
                 return new Interval(constant.value(), constant.value()); // 单点区间
@@ -93,10 +81,10 @@ public final class RangeAnalysis { // 保守有符号区间分析
         if (value instanceof Function.Parameter) return FULL; // 形参未知
         if (!(value instanceof Instruction instruction)) return FULL; // 非指令未知
         return switch (instruction.opcode()) { // 按指令操作码计算
-            case PHI -> phiInterval((PhiInst) instruction, context); // 合并全部输入
-            case ADD, SUB, MUL -> arithmeticInterval(instruction, context); // 区间算术
-            case SDIV -> divideInterval(instruction, context); // 有符号除法
-            case SREM -> remainderInterval(instruction, context); // 有符号取模
+            case PHI -> phiInterval((PhiInst) instruction); // 合并全部输入
+            case ADD, SUB, MUL -> arithmeticInterval(instruction); // 区间算术
+            case SDIV -> divideInterval(instruction); // 有符号除法
+            case SREM -> remainderInterval(instruction); // 有符号取模
             case ICMP -> new Interval(0, 1); // 布尔结果范围
             case ZEXT -> instruction.operand(0).type().equals(I1) // 零扩展布尔
                     ? new Interval(0, 1) : FULL; // 其他类型未知
@@ -104,10 +92,10 @@ public final class RangeAnalysis { // 保守有符号区间分析
         }; // 结束操作码分派
     } // 结束结构区间
 
-    private Interval arithmeticInterval(Instruction instruction, Instruction context) { // 计算算术区间
+    private Interval arithmeticInterval(Instruction instruction) { // 计算算术区间
         if (!instruction.type().equals(I32)) return FULL; // 仅处理i32
-        Interval left = intervalOf(instruction.operand(0), context); // 左操作数区间
-        Interval right = intervalOf(instruction.operand(1), context); // 右操作数区间
+        Interval left = intervalOf(instruction.operand(0)); // 左操作数区间
+        Interval right = intervalOf(instruction.operand(1)); // 右操作数区间
         return switch (instruction.opcode()) { // 按操作码计算
             case ADD -> add(left, right); // 计算加法区间
             case SUB -> subtract(left, right); // 计算减法区间
@@ -116,10 +104,10 @@ public final class RangeAnalysis { // 保守有符号区间分析
         }; // 结束算术分派
     } // 结束算术区间
 
-    private Interval divideInterval(Instruction instruction, Instruction context) { // 计算除法区间
+    private Interval divideInterval(Instruction instruction) { // 计算除法区间
         if (!instruction.type().equals(I32)) return FULL; // 仅处理i32
-        Interval left = intervalOf(instruction.operand(0), context); // 被除数区间
-        Interval right = intervalOf(instruction.operand(1), context); // 除数区间
+        Interval left = intervalOf(instruction.operand(0)); // 被除数区间
+        Interval right = intervalOf(instruction.operand(1)); // 除数区间
         if (right.lo() != right.hi()) return FULL; // 仅支持常量除数
         long divisor = right.lo(); // 读取除数常量
         if (divisor <= 0) return FULL; // 仅支持正除数
@@ -132,10 +120,10 @@ public final class RangeAnalysis { // 保守有符号区间分析
         return FULL; // 跨零被除数保守处理
     } // 结束除法区间
 
-    private Interval remainderInterval(Instruction instruction, Instruction context) { // 计算取模区间
+    private Interval remainderInterval(Instruction instruction) { // 计算取模区间
         if (!instruction.type().equals(I32)) return FULL; // 仅处理i32
-        Interval left = intervalOf(instruction.operand(0), context); // 被除数区间
-        Interval right = intervalOf(instruction.operand(1), context); // 除数区间
+        Interval left = intervalOf(instruction.operand(0)); // 被除数区间
+        Interval right = intervalOf(instruction.operand(1)); // 除数区间
         if (right.lo() != right.hi()) return FULL; // 仅支持常量除数
         long divisor = right.lo(); // 读取除数常量
         if (divisor <= 0) return FULL; // 仅支持正除数
@@ -182,15 +170,12 @@ public final class RangeAnalysis { // 保守有符号区间分析
         return null;
     }
 
-    private Interval phiInterval(PhiInst phi, Instruction context) { // 计算φ区间
+    private Interval phiInterval(PhiInst phi) { // 计算φ区间
         Interval counter = counterInterval(phi);
         if (counter != null) return counter;
         Interval result = null; // 尚无输入区间
         for (int i = 0; i < phi.operandCount(); i++) { // 遍历全部输入
-            BasicBlock predecessor = phi.incomingBlock(i); // 读取前驱块
-            Instruction edgeContext = predecessor.terminator() != null // 优先前驱终结
-                    ? predecessor.terminator() : context; // 回退当前上下文
-            Interval input = intervalOf(phi.operand(i), edgeContext); // 计算输入区间
+            Interval input = intervalOf(phi.operand(i)); // 计算输入区间
             result = result == null ? input : envelope(result, input); // 合并输入区间
             if (result.isFull()) break; // 已达全范围
         } // 结束输入遍历
@@ -227,41 +212,6 @@ public final class RangeAnalysis { // 保守有符号区间分析
         return new Interval(lo, hi); // 返回安全区间
     } // 结束乘法区间
 
-    private Interval refine(Value value, Instruction context, Interval base) { // 叠加分支事实
-        if (!value.type().equals(I32)) return base; // 仅细化i32值
-        BasicBlock useBlock = context.parent(); // 读取使用点所在块
-        Interval result = base; // 从结构区间开始
-        BasicBlock block = dom.immediateDominator(useBlock); // 从严格支配块向上
-        while (block != null) { // 遍历全部支配祖先
-            result = refineFromBlock(value, block, useBlock, result); // 应用该块分支
-            block = dom.immediateDominator(block); // 继续向上查找
-        } // 结束祖先遍历
-        return result; // 返回细化结果
-    } // 结束分支细化
-
-    private Interval refineFromBlock(Value value, BasicBlock branchBlock, // 应用单块事实
-                                     BasicBlock useBlock, Interval base) { // 目标值与当前区间
-        if (!(branchBlock.terminator() instanceof Instruction.Branch branch)) return base; // 必须是分支块
-        if (branch.operandCount() != 1) return base; // 跳过无条件跳转
-        List<BasicBlock> targets = branch.targets(); // 读取分支目标
-        if (targets.size() != 2) return base; // 仅处理条件分支
-        BasicBlock trueTarget = targets.get(0); // 真目标块
-        BasicBlock falseTarget = targets.get(1); // 假目标块
-        if (trueTarget == falseTarget) return base; // 同目标无约束
-        int slot = -1; // 记录命中槽位
-        if (dom.dominates(trueTarget, useBlock) // 真边支配使用点
-                && cfg.predecessors(trueTarget).equals(List.of(branchBlock))) { // 真目标单入边
-            slot = 0; // 命中真边
-        } else if (dom.dominates(falseTarget, useBlock) // 假边支配使用点
-                && cfg.predecessors(falseTarget).equals(List.of(branchBlock))) { // 假目标单入边
-            slot = 1; // 命中假边
-        } // 结束目标判断
-        if (slot < 0) return base; // 没有可用边
-        Instruction.Compare compare = branchCompare(branch.operand(0)); // 解包比较条件
-        if (compare == null) return base; // 无比较条件
-        return applyCompareFact(compare, value, slot == 0, base); // 应用比较约束
-    } // 结束单块事实
-
     private static Instruction.Compare branchCompare(Value condition) { // 解包分支条件
         if (!(condition instanceof Instruction.Compare outer)) return null; // 必须是比较
         if (outer.predicate() == Instruction.Predicate.NE // 检查外层不等
@@ -281,66 +231,6 @@ public final class RangeAnalysis { // 保守有符号区间分析
         } // 结束包装判断
         return outer; // 直接返回比较
     } // 结束条件解包
-
-    private static Interval applyCompareFact(Instruction.Compare compare, Value value, // 应用比较事实
-                                             boolean truth, Interval base) { // 真假与基础区间
-        if (compare.operandCount() != 2) return base; // 检查操作数个数
-        if (!compare.operand(0).type().equals(I32) // 左操作数必须i32
-                || !compare.operand(1).type().equals(I32)) return base; // 右操作数必须i32
-        Value left = compare.operand(0); // 读取左操作数
-        Value right = compare.operand(1); // 读取右操作数
-        Instruction.Predicate predicate = compare.predicate(); // 读取比较谓词
-        Long limit; // 保存常量界值
-        if (left == value) { // 比较左侧是目标值
-            limit = asI32(right); // 读取右侧常量
-        } else if (right == value) { // 比较右侧是目标值
-            limit = asI32(left); // 读取左侧常量
-            predicate = swap(predicate); // 交换比较方向
-        } else { // 比较未涉及目标值
-            return base; // 不施加约束
-        } // 结束方向判断
-        if (limit == null) return base; // 另一侧非常量退出
-        if (!truth) predicate = flip(predicate); // 取假边时反转谓词
-        long lo = base.lo(); // 当前下界
-        long hi = base.hi(); // 当前上界
-        switch (predicate) { // 按谓词收紧区间
-            case EQ -> { // 相等约束
-                lo = Math.max(lo, limit); // 提升下界
-                hi = Math.min(hi, limit); // 降低上界
-            } // 结束相等约束
-            case SLT -> hi = Math.min(hi, limit - 1); // 小于约束
-            case SLE -> hi = Math.min(hi, limit); // 小于等于约束
-            case SGT -> lo = Math.max(lo, limit + 1); // 大于约束
-            case SGE -> lo = Math.max(lo, limit); // 大于等于约束
-            case NE -> { // 不等无法单区间表示
-                return base; // 保持原区间
-            } // 结束不等约束
-        } // 结束谓词处理
-        if (lo > hi) return base; // 冲突时保守处理
-        return new Interval(lo, hi); // 返回收紧区间
-    } // 结束比较事实
-
-    private static Instruction.Predicate swap(Instruction.Predicate predicate) { // 交换左右操作数
-        return switch (predicate) { // 枚举对应交换
-            case EQ -> Instruction.Predicate.EQ; // 相等不变
-            case NE -> Instruction.Predicate.NE; // 不等不变
-            case SLT -> Instruction.Predicate.SGT; // 小于变大于
-            case SLE -> Instruction.Predicate.SGE; // 小等变大等
-            case SGT -> Instruction.Predicate.SLT; // 大于变小于
-            case SGE -> Instruction.Predicate.SLE; // 大等变小等
-        }; // 结束谓词交换
-    } // 结束操作数交换
-
-    private static Instruction.Predicate flip(Instruction.Predicate predicate) { // 反转比较真假
-        return switch (predicate) { // 枚举对应反转
-            case EQ -> Instruction.Predicate.NE; // 相等变不等
-            case NE -> Instruction.Predicate.EQ; // 不等变相等
-            case SLT -> Instruction.Predicate.SGE; // 小转变大等
-            case SLE -> Instruction.Predicate.SGT; // 小等变大
-            case SGT -> Instruction.Predicate.SLE; // 大转变小等
-            case SGE -> Instruction.Predicate.SLT; // 大等变小
-        }; // 结束谓词反转
-    } // 结束谓词翻转
 
     private static Long asI32(Value value) { // 读取i32常量
         if (value instanceof ConstantInt constant && constant.type().equals(I32)) { // 检查i32常量

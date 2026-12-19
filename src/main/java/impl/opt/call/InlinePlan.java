@@ -7,9 +7,7 @@ import impl.ir.IRType;
 import impl.ir.Instruction;
 
 import java.util.ArrayList;
-import java.util.LinkedHashMap;
 import java.util.List;
-import java.util.Map;
 
 /** Pre-checks call sites and estimates inlining budgets without modifying IR. */
 public final class InlinePlan {
@@ -19,11 +17,11 @@ public final class InlinePlan {
     public record Candidate(Instruction.Call call, Function caller, Function callee,
                             int calleeInstructions, boolean multiBlock, boolean multiReturn) {}
 
-    private final Map<Instruction.Call, Candidate> candidates = new LinkedHashMap<>();
+    private final List<Candidate> candidates = new ArrayList<>();
 
     private InlinePlan() {}
 
-    public static InlinePlan build(IRModule module, CallGraph callGraph, SideEffectAnalysis effects) {
+    public static InlinePlan build(IRModule module, CallGraph callGraph) {
         InlinePlan plan = new InlinePlan();
         for (Function caller : module.functions()) {
             if (caller.isDeclaration()) continue;
@@ -32,7 +30,7 @@ public final class InlinePlan {
                     if (instruction.opcode() != Instruction.Opcode.CALL) continue;
                     Instruction.Call call = (Instruction.Call) instruction;
                     Candidate candidate = evaluate(call, caller, callGraph);
-                    if (candidate != null) plan.candidates.put(call, candidate);
+                    if (candidate != null) plan.candidates.add(candidate);
                 }
             }
         }
@@ -43,10 +41,12 @@ public final class InlinePlan {
         Function callee = call.callee();
         if (callee.isDeclaration() || callee == caller) return null;
         if (callGraph.isRecursive(callee)) return null;
-        if (!callGraph.recursiveComponent(callee).isEmpty()) return null;
         if (callee.returnType() != IRType.Scalar.I32) return null;
         for (Function.Parameter parameter : callee.parameters()) {
-            if (parameter.type() != IRType.Scalar.I32) return null;
+            if (parameter.type() == IRType.Scalar.I32) continue;
+            // Clone straight-line memory operations in order, even with identical actual pointers.
+            if (parameter.type() != IRType.Scalar.PTR || callee.blocks().size() != 1
+                    || Boolean.getBoolean("spl.disablePointerInline")) return null;
         }
         // The cloned entry must be phi-free so redirectEdge can attach it with an empty map.
         List<Instruction> entryInstructions = callee.entry().instructions();
@@ -72,10 +72,7 @@ public final class InlinePlan {
     }
 
     public List<Candidate> candidates() {
-        return new ArrayList<>(candidates.values());
+        return List.copyOf(candidates);
     }
 
-    public Candidate candidateFor(Instruction.Call call) {
-        return candidates.get(call);
-    }
 }

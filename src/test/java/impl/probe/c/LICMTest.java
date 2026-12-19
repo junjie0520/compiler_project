@@ -47,6 +47,9 @@ public final class LICMTest {
         check(stable.load().parent() == stable.preheader(), "hoist initialized global load with no loop writes");
         check(writes.load().parent() == writes.body(), "keep the global load when the loop writes memory");
         check(addresses.element().parent() == addresses.body(), "leave a foldable address next to the scalar load");
+        check(addresses.reused().parent() == addresses.entry(), "hoist the shared dynamic address");
+        check(addresses.reused().uses().stream().allMatch(use -> use.user().parent() == addresses.body()),
+                "hoisting the address must leave its loads inside the loop");
         check(addresses.row().parent() == addresses.entry(), "hoist a reusable row base");
 
         String after = printer.print(module);
@@ -137,15 +140,17 @@ public final class LICMTest {
         b.positionAtEnd(body);
         Value offset = f.parameters().get(1);
         Instruction element = b.createGep(rowType, vector, List.of(i32(0), offset));
+        Instruction reused = b.createGep(rowType, vector, List.of(i32(0), f.parameters().get(0)));
+        Value pair = b.createBinary(ADD, b.createLoad(I32, reused), b.createLoad(I32, reused));
         Instruction row = b.createGep(matrixType, matrix, List.of(i32(0), offset));
         Value cell = b.createGep(rowType, row, List.of(i32(0), i));
         Value next = b.createBinary(ADD, b.createLoad(I32, element), b.createLoad(I32, cell));
-        sum.addIncoming(body, b.createBinary(ADD, sum, next));
+        sum.addIncoming(body, b.createBinary(ADD, sum, b.createBinary(ADD, next, pair)));
         i.addIncoming(body, b.createBinary(ADD, i, i32(1)));
         b.createBr(header);
         b.positionAtEnd(exit);
         b.createRet(sum);
-        return new AddressFixture(entry, body, element, row);
+        return new AddressFixture(entry, body, element, row, reused);
     }
 
     private record ArithmeticFixture(BasicBlock preheader, BasicBlock latch, Instruction multiply,
@@ -153,7 +158,8 @@ public final class LICMTest {
 
     private record LoadFixture(BasicBlock preheader, BasicBlock body, Instruction load) {}
 
-    private record AddressFixture(BasicBlock entry, BasicBlock body, Instruction element, Instruction row) {}
+    private record AddressFixture(BasicBlock entry, BasicBlock body, Instruction element, Instruction row,
+                                  Instruction reused) {}
 
     private static void check(boolean condition, String message) {
         if (!condition) throw new AssertionError(message);

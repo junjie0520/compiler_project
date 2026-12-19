@@ -32,7 +32,8 @@ public abstract class Value {
         }
         List<Use> currentUses = List.copyOf(uses);
         for (Use use : currentUses) use.user().checkOperand(replacement);
-        for (Use use : currentUses) use.user().setOperand(use.index(), replacement);
+        // 类型已在上面统一检查，且所有使用点都已通过作用域检查。
+        for (Use use : currentUses) use.setValue(replacement);
     }
 
     final void addUse(Use use) {

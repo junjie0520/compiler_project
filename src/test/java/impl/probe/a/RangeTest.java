@@ -93,11 +93,11 @@ public final class RangeTest { // 范围分析测试
         builder.createRet(x); // 返回原值
         RangeAnalysis analysis = new RangeAnalysis(function); // 创建范围分析
         RangeAnalysis.Interval xRange = analysis.rangeAt(x, rem); // 查询余数点范围
-        check(xRange.equals(new RangeAnalysis.Interval(0, 193)), // 期望区间零到一百九十三
-                "nested range should be [0,193], got " + xRange); // 检查结果
+        check(xRange.equals(RangeAnalysis.FULL),
+                "branches alone leave the parameter range unknown, got " + xRange); // 检查结果
         RangeAnalysis.Interval remRange = analysis.rangeAt(rem, plus); // 查询余数范围
-        check(remRange.equals(new RangeAnalysis.Interval(0, 96)), // 余数应在零到九十六
-                "remainder range should be [0,96]"); // 检查余数区间
+        check(remRange.equals(new RangeAnalysis.Interval(-96, 96)),
+                "remainder range should be [-96,96]"); // 检查余数区间
     } // 结束嵌套范围测试
 
     private static void testJoinNoLeak() { // 测试汇合不泄漏范围

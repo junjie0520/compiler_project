@@ -9,7 +9,7 @@ import static impl.ir.IRType.Scalar.VOID;
 
 public class Instruction extends Value {
     public enum Opcode { // 指令操作码
-        ADD, SUB, MUL, SDIV, SREM, AND, ASHR, ICMP, ZEXT, SEXT, TRUNC, SELECT, ALLOCA, LOAD, STORE, GEP, CALL, PHI, BR, RET
+        ADD, SUB, MUL, SDIV, SREM, AND, ASHR, INSERT, SHUFFLE, EXTRACT, PTR_LE, PTR_EQ, ICMP, ZEXT, SEXT, TRUNC, SELECT, ALLOCA, LOAD, STORE, GEP, CALL, PHI, BR, RET
     }
 
     public enum Predicate { EQ, NE, SLT, SLE, SGT, SGE }
@@ -31,8 +31,9 @@ public class Instruction extends Value {
             }
             anchorIndex = parent.checkedAnchorIndex(target);
         }
+        // 先检查全部操作数，再统一建立 Use。失败时不会留下半条指令的引用。
         values.forEach(this::checkOperand);
-        for (Value value : values) addOperand(value);
+        values.forEach(this::linkOperand);
         if (target == null || opcode == Opcode.PHI) {
             parent.insert(this);
         } else {
@@ -103,6 +104,10 @@ public class Instruction extends Value {
 
     final void addOperand(Value value) {
         checkOperand(value);
+        linkOperand(value);
+    }
+
+    private void linkOperand(Value value) {
         operands.add(new Use(this, operands.size(), value));
     }
 

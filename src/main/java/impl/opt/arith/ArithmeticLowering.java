@@ -1,7 +1,5 @@
 package impl.opt.arith; // 算术优化包
 
-import impl.analysis.CFGraph;
-import impl.analysis.DominatorTree;
 import impl.ir.BasicBlock; // 基本块定义
 import impl.ir.ConstantInt; // 整型常量
 import impl.ir.Function; // 函数定义
@@ -10,7 +8,6 @@ import impl.ir.IRModule; // IR模块
 import impl.ir.Instruction; // 指令定义
 import impl.ir.Value; // 值基类
 import impl.ir.WideConstantInt;
-import impl.opt.loop.LoopInfo;
 import impl.opt.scalar.IntFold; // 整数常量求值
 
 import java.util.ArrayList; // 动态数组
@@ -19,8 +16,6 @@ import java.util.List; // 列表接口
 import static impl.ir.IRType.Scalar.I32; // 三十二位整型
 
 public final class ArithmeticLowering { // 常量除法与取模改写
-    private static final int MAX_SMALL_LEAF_INSTRUCTIONS = 5;
-
     private enum Rule { // 改写规则
         CONST, IDENTITY, ZERO, NEGATE, RANGE_IDENT, RANGE_MOD, POW2_DIV, POW2_REM, MAGIC_DIV, MAGIC_REM, CONSTANT_POWER
     } // 结束规则定义
@@ -53,11 +48,6 @@ public final class ArithmeticLowering { // 常量除法与取模改写
 
     private void collectPlans(Function function, List<Rewrite> plans) { // 收集减法计划
         RangeAnalysis ranges = new RangeAnalysis(function); // 创建范围分析
-        List<LoopInfo.Loop> loops = null;
-        DominatorTree dominators = null;
-        boolean smallLeaf = function.blocks().size() == 1
-                && function.entry().instructions().size() <= MAX_SMALL_LEAF_INSTRUCTIONS
-                && function.entry().instructions().stream().noneMatch(i -> i.opcode() == Instruction.Opcode.CALL);
         for (BasicBlock block : List.copyOf(function.blocks())) { // 遍历块快照
             for (Instruction instruction : List.copyOf(block.instructions())) { // 遍历指令快照
                 if (instruction.parent() == null) continue; // 跳过已删指令
@@ -118,36 +108,12 @@ public final class ArithmeticLowering { // 常量除法与取模改写
                         plans.add(new Rewrite(instruction, rule, null, divisor, shift, magnitude, nonnegative)); // 记录二次幂改写
                     } // 结束移位范围判断
                 } else {
-                    if (remainder && smallLeaf && returnsComputedRemainder(instruction, block)) continue;
-                    if (loops == null) {
-                        loops = new LoopInfo(function).loops();
-                        dominators = new DominatorTree(new CFGraph(function));
-                    }
-                    if (!profitableMagicBlock(block, loops, dominators)) continue;
                     Rule rule = remainder ? Rule.MAGIC_REM : Rule.MAGIC_DIV;
                     plans.add(new Rewrite(instruction, rule, null, divisor, -1, magnitude, nonnegative));
                 } // 结束二次幂处理
             } // 结束指令遍历
         } // 结束块遍历
     } // 结束计划收集
-
-    private static boolean returnsComputedRemainder(Instruction remainder, BasicBlock block) {
-        // Keep a short scalar helper compact when its last computation is a remainder.
-        Instruction exit = block.terminator();
-        return remainder.operand(0) instanceof Instruction && remainder.uses().size() == 1
-                && exit != null && exit.opcode() == Instruction.Opcode.RET && exit.operandCount() == 1
-                && exit.operand(0) == remainder;
-    }
-
-    private static boolean profitableMagicBlock(BasicBlock block, List<LoopInfo.Loop> loops,
-                                                DominatorTree dominators) {
-        for (LoopInfo.Loop loop : loops) {
-            if (!loop.members().contains(block)) continue;
-            // Avoid expanding division on optional paths inside the innermost loop.
-            return loop.backEdges().stream().allMatch(edge -> dominators.dominates(block, edge.from()));
-        }
-        return true;
-    }
 
     private boolean apply(Function function, Rewrite plan) { // 执行单条改写
         Instruction old = plan.old(); // 读取旧指令

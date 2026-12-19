@@ -120,6 +120,10 @@ public final class StructuredIRTest {
 
         IRBuilder otherBuilder = new IRBuilder(second);
         otherBuilder.positionAtEnd(other);
+        // The first operand is legal, but the second belongs to a different function.
+        expect(IllegalArgumentException.class, () -> otherBuilder.createBinary(ADD, shared, parameter));
+        check(other.instructions().isEmpty() && shared.uses().size() == 1,
+                "validation must finish before linking any operand");
         Instruction ret = otherBuilder.createRet(shared);
         expect(IllegalArgumentException.class, () -> shared.replaceAllUsesWith(parameter));
         check(ret.operand(0) == shared && shared.uses().size() == 2, "rejected RAUW leaves every use unchanged");

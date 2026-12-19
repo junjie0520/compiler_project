@@ -97,6 +97,10 @@ public final class LICM {
     private static boolean canSpeculate(Instruction instruction, boolean stableMemory) {
         return switch (instruction.opcode()) {
             case ADD, SUB, MUL, ICMP, ZEXT -> true;
+            // Speculation must also be safe on zero-trip paths, including INT_MIN / -1.
+            case SDIV, SREM -> !Boolean.getBoolean("spl.disableDivLICM")
+                    && instruction.operand(1) instanceof ConstantInt divisor
+                    && divisor.value() != 0 && divisor.value() != -1;
             case GEP -> !foldsIntoScalarMemoryAccess((Instruction.Gep) instruction);
             case LOAD -> stableMemory && instruction.type() == I32
                     && instruction.operand(0) instanceof GlobalVariable global && global.storedType() == I32;
@@ -115,7 +119,8 @@ public final class LICM {
         }
         boolean scaledIndex = gep.sourceType() instanceof IRType.Array array && array.element() == I32
                 && gep.operandCount() == 3 && gep.operand(1) instanceof ConstantInt baseIndex && baseIndex.value() == 0;
-        if (!constantOffset && !scaledIndex) return false;
+        // Reusing a dynamic address can save index calculations across multiple accesses.
+        if (!constantOffset && (!scaledIndex || gep.uses().size() > 1)) return false;
 
         // Keep reusable row addresses eligible for hoisting when another GEP consumes them.
         for (Use use : gep.uses()) {

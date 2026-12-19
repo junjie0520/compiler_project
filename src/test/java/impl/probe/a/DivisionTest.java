@@ -21,7 +21,7 @@ public final class DivisionTest { // 除法与取模测试
         testPlanClassification(); // 除数分类测试
         testPlanArithmetic(); // 参考商余测试
         testLoweringBasic(); // 基础改写测试
-        testShortLeafRemainderCost();
+        testShortLeafArithmetic();
         testChainedRewrite(); // 链式改写测试
         testLoweringBounded(); // 有界取模测试
         testLoweringNegOneProof(); // 负一证明测试
@@ -33,33 +33,33 @@ public final class DivisionTest { // 除法与取模测试
         int[] divisors = {0, 1, -1, 2, -2, 3, -3, 8, -8, 97, -97, // 常规除数集合
                 100003, -100003, Integer.MAX_VALUE, Integer.MIN_VALUE}; // 边界除数
         for (int divisor : divisors) { // 遍历全部除数
-            DivisionPlan plan = DivisionPlan.forDivisor(divisor); // 创建分类方案
+            ReferenceDivision plan = ReferenceDivision.forDivisor(divisor); // 创建分类方案
             check(plan.divisor() == divisor, "divisor kept"); // 检查原始除数
             long magnitude = divisor == 0 ? 0 // 零除数绝对值
                     : divisor == Integer.MIN_VALUE ? 1L << 31 : Math.abs((long) divisor); // 计算绝对值
             check(plan.magnitude() == magnitude, "magnitude matches"); // 检查绝对值
-            DivisionPlan.Kind expected; // 期望分类
+            ReferenceDivision.Kind expected; // 期望分类
             if (divisor == 0) { // 零除数
-                expected = DivisionPlan.Kind.ZERO; // 零种类
+                expected = ReferenceDivision.Kind.ZERO; // 零种类
             } else if (divisor == 1) { // 正一
-                expected = DivisionPlan.Kind.ONE; // 一种类
+                expected = ReferenceDivision.Kind.ONE; // 一种类
             } else if (divisor == -1) { // 负一
-                expected = DivisionPlan.Kind.NEG_ONE; // 负一种类
+                expected = ReferenceDivision.Kind.NEG_ONE; // 负一种类
             } else if (divisor == Integer.MIN_VALUE) { // 最小负数
-                expected = DivisionPlan.Kind.INT_MIN; // 最小数种类
+                expected = ReferenceDivision.Kind.INT_MIN; // 最小数种类
             } else if ((magnitude & (magnitude - 1)) == 0) { // 二的幂
-                expected = DivisionPlan.Kind.POWER_OF_TWO; // 二次幂种类
+                expected = ReferenceDivision.Kind.POWER_OF_TWO; // 二次幂种类
             } else { // 其他常量
-                expected = DivisionPlan.Kind.OTHER; // 其他种类
+                expected = ReferenceDivision.Kind.OTHER; // 其他种类
             } // 结束分类判断
             check(plan.kind() == expected, "kind matches " + divisor); // 检查分类
-            check(plan.isPowerOfTwo() == (expected == DivisionPlan.Kind.POWER_OF_TWO), // 检查幂判断
+            check(plan.isPowerOfTwo() == (expected == ReferenceDivision.Kind.POWER_OF_TWO), // 检查幂判断
                     "power flag matches"); // 检查幂标记
-            if (expected == DivisionPlan.Kind.POWER_OF_TWO) { // 二次幂方案
+            if (expected == ReferenceDivision.Kind.POWER_OF_TWO) { // 二次幂方案
                 check(plan.shift() == Long.numberOfTrailingZeros(magnitude), // 移位量正确
                         "shift matches"); // 检查移位
                 check(plan.multiplier() == 0, "power has no multiplier"); // 无乘数
-            } else if (expected == DivisionPlan.Kind.OTHER) { // 其他常量方案
+            } else if (expected == ReferenceDivision.Kind.OTHER) { // 其他常量方案
                 check(plan.shift() == -1, "other has no shift"); // 无移位
                 check(plan.multiplier() == (1L << 32) / magnitude, // 乘数正确
                         "multiplier matches"); // 检查乘数
@@ -74,7 +74,7 @@ public final class DivisionTest { // 除法与取模测试
         int[] divisors = {1, -1, 2, -2, 3, -3, 8, -8, 97, -97, // 测试除数集合
                 100003, -100003, Integer.MAX_VALUE, Integer.MIN_VALUE}; // 大除数
         for (int divisor : divisors) { // 遍历除数
-            DivisionPlan plan = DivisionPlan.forDivisor(divisor); // 创建方案
+            ReferenceDivision plan = ReferenceDivision.forDivisor(divisor); // 创建方案
             long abs = divisor == Integer.MIN_VALUE // 计算绝对值
                     ? 1L << 31 : Math.abs((long) divisor); // 绝对值上界
             long[] candidates = {0, 1, -1, abs - 1, -(abs - 1), abs, -abs, // 基本候选值
@@ -87,13 +87,15 @@ public final class DivisionTest { // 除法与取模测试
                 if (divisor == -1 && value == Integer.MIN_VALUE) { // 未定义溢出组合
                     expectArithmetic(() -> plan.divide(value)); // 参考除法应抛错
                     expectArithmetic(() -> plan.remainder(value)); // 参考取模应抛错
-                    expectArithmetic(() -> DivisionPlan.multiplyDivide(value, divisor)); // 静态除法抛错
+                    expectArithmetic(() -> ReferenceDivision.multiplyDivide(value, divisor)); // 静态除法抛错
                     continue; // 跳过非法组合
                 } // 结束溢出检查
                 int quotient = value / divisor; // Java参考商
                 int remainder = value % divisor; // Java参考余数
-                if (plan.kind() == DivisionPlan.Kind.OTHER) {
-                    long positiveDivisorQuotient = ((value * plan.signedMultiplier()) >> plan.signedShift())
+                if (plan.kind() == ReferenceDivision.Kind.OTHER) {
+                    DivisionPlan magic = DivisionPlan.forDivisor(divisor);
+                    check(magic.magnitude() == abs, "magic divisor magnitude");
+                    long positiveDivisorQuotient = ((value * magic.signedMultiplier()) >> magic.signedShift())
                             + (value < 0 ? 1 : 0);
                     long signedQuotient = divisor < 0 ? -positiveDivisorQuotient : positiveDivisorQuotient;
                     check(signedQuotient == quotient, "signed multiply-high quotient matches");
@@ -101,9 +103,9 @@ public final class DivisionTest { // 除法与取模测试
                 }
                 check(plan.divide(value) == quotient, "plan quotient matches d=" + divisor + " x=" + value); // 检查方案商
                 check(plan.remainder(value) == remainder, "plan remainder matches"); // 检查方案余
-                check(DivisionPlan.multiplyDivide(value, divisor) == quotient, // 静态商正确
+                check(ReferenceDivision.multiplyDivide(value, divisor) == quotient, // 静态商正确
                         "static quotient matches"); // 检查静态商
-                check(DivisionPlan.multiplyRemainder(value, divisor) == remainder, // 静态余正确
+                check(ReferenceDivision.multiplyRemainder(value, divisor) == remainder, // 静态余正确
                         "static remainder matches"); // 检查静态余
                 long q = quotient; // 扩宽商
                 check(q * divisor + remainder == value, "q*d+r equals x"); // 检查恒等式
@@ -112,9 +114,9 @@ public final class DivisionTest { // 除法与取模测试
                         "remainder sign follows dividend"); // 检查符号
             } // 结束候选值遍历
         } // 结束除数遍历
-        expectArithmetic(() -> DivisionPlan.multiplyDivide(7, 0)); // 零除抛错
-        expectArithmetic(() -> DivisionPlan.multiplyRemainder(7, 0)); // 取模零抛错
-        DivisionPlan zero = DivisionPlan.forDivisor(0); // 零除数方案
+        expectArithmetic(() -> ReferenceDivision.multiplyDivide(7, 0)); // 零除抛错
+        expectArithmetic(() -> ReferenceDivision.multiplyRemainder(7, 0)); // 取模零抛错
+        ReferenceDivision zero = ReferenceDivision.forDivisor(0); // 零除数方案
         expectArithmetic(() -> zero.divide(1)); // 方案零除抛错
     } // 结束参考商余测试
 
@@ -182,18 +184,18 @@ public final class DivisionTest { // 除法与取模测试
         check(!new ArithmeticLowering().run(module), "lowering idempotent"); // 幂等检查
     } // 结束基础改写测试
 
-    private static void testShortLeafRemainderCost() {
+    private static void testShortLeafArithmetic() {
         IRModule module = new IRModule();
         Function remainder = returningComputedArithmetic(module, "shortRem", Instruction.Opcode.SREM, 97);
         Function pow2 = returningComputedArithmetic(module, "shortPow2", Instruction.Opcode.SREM, 8);
         Function quotient = returningComputedArithmetic(module, "shortDiv", Instruction.Opcode.SDIV, 97);
         check(new ArithmeticLowering().run(module), "power-of-two remainder and general quotient still lower");
-        check(count(remainder, Instruction.Opcode.SREM) == 1 && count(remainder, Instruction.Opcode.SEXT) == 0,
-                "keep a wide remainder out of short leaf functions that return it directly");
+        check(count(remainder, Instruction.Opcode.SREM) == 0 && count(remainder, Instruction.Opcode.SEXT) == 1,
+                "lower general remainder in a short leaf");
         check(count(pow2, Instruction.Opcode.SREM) == 0 && count(pow2, Instruction.Opcode.ASHR) == 1,
                 "keep the compact power-of-two rule enabled in short leaves");
         check(count(quotient, Instruction.Opcode.SDIV) == 0 && count(quotient, Instruction.Opcode.SEXT) == 1,
-                "the short remainder policy does not apply to quotients");
+                "lower general quotient in a short leaf");
     }
 
     private static Function returningComputedArithmetic(IRModule module, String name,
@@ -245,8 +247,9 @@ public final class DivisionTest { // 除法与取模测试
                 modX, ConstantInt.i32(194)); // 小于一九四
         builder.createCondBr(inner, modT2, modF2); // 条件跳转
         builder.positionAtEnd(modT2); // 定位内层真块
+        Value bounded = builder.createBinary(Instruction.Opcode.MUL, builder.createZExt(inner), ConstantInt.i32(193));
         Instruction modRem = builder.createBinary(Instruction.Opcode.SREM, // 取模指令
-                modX, ConstantInt.i32(97)); // 模九十七
+                bounded, ConstantInt.i32(97)); // 模九十七
         builder.createRet(modRem); // 返回余数
         builder.positionAtEnd(modF2); // 定位内层假块
         builder.createRet(modX); // 返回原值
@@ -269,8 +272,9 @@ public final class DivisionTest { // 除法与取模测试
                 idX, ConstantInt.i32(50)); // 小于五十
         idBuilder.createCondBr(idInner, idT2, idF2); // 条件跳转
         idBuilder.positionAtEnd(idT2); // 定位内层真块
+        Value bit = idBuilder.createZExt(idInner);
         Instruction idRem = idBuilder.createBinary(Instruction.Opcode.SREM, // 取模指令
-                idX, ConstantInt.i32(97)); // 模九十七
+                bit, ConstantInt.i32(97)); // 模九十七
         idBuilder.createRet(idRem); // 返回余数
         idBuilder.positionAtEnd(idF2); // 定位内层假块
         idBuilder.createRet(idX); // 返回原值
@@ -285,10 +289,10 @@ public final class DivisionTest { // 除法与取模测试
                 "bounded mod becomes compare subtract"); // 检查比较减法
         check(count(boundedMod, Instruction.Opcode.SREM) == 0, "bounded mod removed"); // 取模移除
         check(count(boundedMod, Instruction.Opcode.ICMP) == 3, "extra compare inserted"); // 新增比较
-        check(count(boundedMod, Instruction.Opcode.ZEXT) == 1, "zext inserted"); // 新增扩展
-        check(count(boundedMod, Instruction.Opcode.MUL) == 1, "mul inserted"); // 新增乘法
+        check(count(boundedMod, Instruction.Opcode.ZEXT) == 2, "zext inserted"); // 新增扩展
+        check(count(boundedMod, Instruction.Opcode.MUL) == 2, "mul inserted"); // 新增乘法
         check(count(boundedMod, Instruction.Opcode.SUB) == 1, "sub inserted"); // 新增减法
-        check(idT2.terminator().operand(0) == boundedIdentity.parameters().get(0), // 恒等返回参数
+        check(idT2.terminator().operand(0) == bit, // 恒等返回原操作数
                 "bounded identity returns x"); // 检查恒等
         check(count(boundedIdentity, Instruction.Opcode.SREM) == 0, // 取模已移除
                 "bounded identity srem removed"); // 检查移除
@@ -310,10 +314,11 @@ public final class DivisionTest { // 除法与取模测试
                 x, ConstantInt.i32(0)); // 非负
         builder.createCondBr(condition, safe, other); // 条件跳转
         builder.positionAtEnd(safe); // 定位安全块
+        Value safeValue = builder.createZExt(condition);
         Instruction quotient = builder.createBinary(Instruction.Opcode.SDIV, // 除以负一
-                x, ConstantInt.i32(-1)); // 安全除法
+                safeValue, ConstantInt.i32(-1)); // 安全除法
         Instruction remainder = builder.createBinary(Instruction.Opcode.SREM, // 模负一
-                x, ConstantInt.i32(-1)); // 安全取模
+                safeValue, ConstantInt.i32(-1)); // 安全取模
         Instruction sum = builder.createBinary(Instruction.Opcode.ADD, // 商余相加
                 quotient, remainder); // 合并结果
         builder.createRet(sum); // 返回结果

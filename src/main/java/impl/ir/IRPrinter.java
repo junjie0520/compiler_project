@@ -51,6 +51,7 @@ public final class IRPrinter {
     }
 
     private static String toLLVMString(IRType type) {
+        if (type == IRType.Vector.I32X4) return "<4 x i32>";
         if (type instanceof IRType.Array array) {
             return "[" + array.length() + " x " + toLLVMString(array.element()) + "]";
         }
@@ -103,6 +104,13 @@ public final class IRPrinter {
         private String emitInstruction(Instruction instruction) {
             return switch (instruction.opcode()) {
                 case ADD, SUB, MUL, SDIV, SREM, AND, ASHR -> emitBinaryInt(instruction); // 打印二元算术
+                case INSERT -> "insertelement " + typedOperands(instruction);
+                case SHUFFLE -> "shufflevector " + typedOperands(instruction);
+                case EXTRACT -> "extractelement " + typedOperands(instruction);
+                case PTR_EQ -> "icmp eq " + typedOperand(instruction.operand(0)) + ", "
+                        + operand(instruction.operand(1));
+                case PTR_LE -> "icmp ule " + typedOperand(instruction.operand(0)) + ", "
+                        + operand(instruction.operand(1));
                 case ICMP -> emitComparison((Instruction.Compare) instruction);
                 case ZEXT, SEXT, TRUNC -> instruction.opcode().name().toLowerCase(Locale.ROOT) + " "
                         + typedOperand(instruction.operand(0)) + " to "
@@ -111,9 +119,11 @@ public final class IRPrinter {
                         + typedOperand(instruction.operand(1)) + ", " + typedOperand(instruction.operand(2));
                 case ALLOCA -> "alloca " + toLLVMString(((Instruction.Alloca) instruction).allocatedType());
                 case LOAD -> "load " + toLLVMString(instruction.type()) + ", "
-                        + typedOperand(instruction.operand(0));
+                        + typedOperand(instruction.operand(0))
+                        + (instruction.type() == IRType.Vector.I32X4 ? ", align 4" : "");
                 case STORE -> "store " + typedOperand(instruction.operand(0)) + ", "
-                        + typedOperand(instruction.operand(1));
+                        + typedOperand(instruction.operand(1))
+                        + (instruction.operand(0).type() == IRType.Vector.I32X4 ? ", align 4" : "");
                 case GEP -> emitGep((Instruction.Gep) instruction);
                 case CALL -> emitCall((Instruction.Call) instruction);
                 case PHI -> emitPhi((PhiInst) instruction);
@@ -171,6 +181,11 @@ public final class IRPrinter {
         }
 
         private String operand(Value value) {
+            if (value instanceof VectorConstant vector) {
+                StringJoiner lanes = new StringJoiner(", ", "<", ">");
+                for (int i = 0; i < 4; i++) lanes.add("i32 " + vector.lane(i));
+                return lanes.toString();
+            }
             if (value instanceof ConstantInt constant) return Integer.toString(constant.value());
             if (value instanceof WideConstantInt constant) return Long.toString(constant.value());
             if (value instanceof ZeroInitializer) return "zeroinitializer";
