@@ -146,7 +146,45 @@ public final class RangeAnalysis { // 保守有符号区间分析
         return new Interval(-bound, bound); // 符号未知余数
     } // 结束取模区间
 
+    /** Recognize a zero-based increasing counter only when the back edge proves no wrap. */
+    private Interval counterInterval(PhiInst phi) {
+        if (phi.type() != I32 || phi.operandCount() != 2) return null;
+        int back = isZeroI32(phi.operand(0)) ? 1 : 0;
+        if (!isZeroI32(phi.operand(1 - back))
+                || !(phi.operand(back) instanceof Instruction next)
+                || next.opcode() != Instruction.Opcode.ADD || next.operand(0) != phi) return null;
+        Long step = asI32(next.operand(1));
+        if (step == null || step <= 0) return null;
+
+        BasicBlock header = phi.parent();
+        BasicBlock latch = phi.incomingBlock(back);
+        if (!(header.terminator() instanceof Instruction.Branch br) || br.operandCount() != 1
+                || br.targets().get(0) != latch || br.targets().get(1) == latch) return null;
+        Instruction.Compare test = branchCompare(br.operand(0));
+        if (test == null || test.predicate() != Instruction.Predicate.SLT) return null;
+        Value bound = test.operand(1);
+        Long constant = asI32(bound);
+        long maxBound = constant == null ? MAX_I32 : constant;
+
+        if (header == latch && test.operand(0) == next) {
+            // Rotated loop: the first group starts at zero, subsequent groups at next < limit.
+            if (bound instanceof Instruction and && and.opcode() == Instruction.Opcode.AND) {
+                Long mask = asI32(and.operand(1));
+                if (mask != null) maxBound = mask & MAX_I32;
+            }
+            long last = Math.max(0, maxBound - 1);
+            if (last + step <= MAX_I32) return new Interval(0, last);
+        } else if (test.operand(0) == phi && step == 1
+                && cfg.predecessors(latch).equals(List.of(header))) {
+            // The increment executes only on i < bound. The exit value may equal bound.
+            return new Interval(0, Math.max(0, maxBound));
+        }
+        return null;
+    }
+
     private Interval phiInterval(PhiInst phi, Instruction context) { // 计算φ区间
+        Interval counter = counterInterval(phi);
+        if (counter != null) return counter;
         Interval result = null; // 尚无输入区间
         for (int i = 0; i < phi.operandCount(); i++) { // 遍历全部输入
             BasicBlock predecessor = phi.incomingBlock(i); // 读取前驱块

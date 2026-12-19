@@ -7,7 +7,9 @@ import impl.ir.IRBuilder; // IR构造器
 import impl.ir.IRModule; // IR模块
 import impl.ir.IRPrinter; // IR打印器
 import impl.ir.Instruction; // 指令定义
+import impl.ir.PhiInst;
 import impl.ir.Value; // 值基类
+import impl.opt.arith.ArithmeticLowering;
 import impl.opt.arith.RangeAnalysis; // 范围分析
 
 import java.util.List; // 列表接口
@@ -21,9 +23,41 @@ public final class RangeTest { // 范围分析测试
         testNestedRange(); // 嵌套分支范围
         testJoinNoLeak(); // 汇合不泄漏
         testRemainderRange(); // 余数区间计算
+        testCounter(true);
+        testCounter(false);
         testNoIrMutation(); // 分析不改IR
         System.out.println("[PASS] range analysis"); // 输出通过标记
     } // 结束测试入口
+
+    private static void testCounter(boolean roundDown) {
+        IRModule module = new IRModule();
+        Function f = module.addFunction("counter", I32, List.of(I32));
+        BasicBlock entry = f.addBlock("entry");
+        BasicBlock body = f.addBlock("body");
+        BasicBlock exit = f.addBlock("exit");
+        IRBuilder b = new IRBuilder(f);
+        b.positionAtEnd(entry);
+        Value n = f.parameters().get(0);
+        Value limit = roundDown ? b.createBinary(Instruction.Opcode.AND, n, ConstantInt.i32(-4)) : n;
+        b.createBr(body);
+        b.positionAtEnd(body);
+        PhiInst i = b.createPhi(I32);
+        i.addIncoming(entry, ConstantInt.i32(0));
+        Instruction rem = b.createBinary(Instruction.Opcode.SREM, i, ConstantInt.i32(-8));
+        Value next = b.createBinary(Instruction.Opcode.ADD, i, ConstantInt.i32(4));
+        i.addIncoming(body, next);
+        b.createCondBr(b.createICmp(Instruction.Predicate.SLT, next, limit), body, exit);
+        b.positionAtEnd(exit);
+        b.createRet(rem);
+
+        // With an arbitrary limit near INT_MAX, the next addition can wrap to a negative i32.
+        RangeAnalysis.Interval range = new RangeAnalysis(f).rangeAt(i, rem);
+        check((range.lo() >= 0) == roundDown, "a positive step alone does not prove a nonnegative counter");
+        new ArithmeticLowering().run(module);
+        Value result = exit.terminator().operand(0);
+        check((result instanceof Instruction instruction && instruction.opcode() == Instruction.Opcode.AND)
+                == roundDown, "mask a signed remainder only for nonnegative counters");
+    }
 
     private static void testNestedRange() { // 测试嵌套范围细化
         IRModule module = new IRModule(); // 新建模块

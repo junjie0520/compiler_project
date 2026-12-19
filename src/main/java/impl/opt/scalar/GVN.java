@@ -118,7 +118,7 @@ public final class GVN { // 基于支配树的全局值编号
             Object extra = null; // 保存附加信息
             List<Integer> operands = new ArrayList<>(); // 保存操作数编号
             switch (opcode) { // 按操作码分类
-                case ADD, MUL -> { // 可交换二元算术
+                case ADD, MUL, AND -> { // 可交换二元算术
                     if (instruction.operandCount() != 2) return null; // 检查操作数
                     operands.add(valueNumber(instruction.operand(0))); // 左操作数编号
                     operands.add(valueNumber(instruction.operand(1))); // 右操作数编号

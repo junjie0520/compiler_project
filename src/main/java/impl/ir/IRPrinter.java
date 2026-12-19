@@ -102,7 +102,7 @@ public final class IRPrinter {
 
         private String emitInstruction(Instruction instruction) {
             return switch (instruction.opcode()) {
-                case ADD, SUB, MUL, SDIV, SREM, ASHR -> emitBinaryInt(instruction); // 打印二元算术
+                case ADD, SUB, MUL, SDIV, SREM, AND, ASHR -> emitBinaryInt(instruction); // 打印二元算术
                 case ICMP -> emitComparison((Instruction.Compare) instruction);
                 case ZEXT, SEXT, TRUNC -> instruction.opcode().name().toLowerCase(Locale.ROOT) + " "
                         + typedOperand(instruction.operand(0)) + " to "

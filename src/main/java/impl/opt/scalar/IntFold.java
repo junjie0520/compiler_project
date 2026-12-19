@@ -9,6 +9,7 @@ import impl.ir.ZeroInitializer; // 零初始化值
 import static impl.ir.IRType.Scalar.I1; // 一位整数类型
 import static impl.ir.IRType.Scalar.I32; // 三十二位整数类型
 import static impl.ir.Instruction.Opcode.ADD; // 加法操作码
+import static impl.ir.Instruction.Opcode.AND;
 import static impl.ir.Instruction.Opcode.ASHR; // 算术右移操作码
 import static impl.ir.Instruction.Opcode.MUL; // 乘法操作码
 import static impl.ir.Instruction.Opcode.SDIV; // 有符号除法操作码
@@ -71,7 +72,7 @@ public final class IntFold { // 纯整数常量求值
 
     public static ConstantInt evaluateBinary(Instruction.Opcode opcode, Value left, Value right) { // 求值二元运算
         if (opcode != ADD && opcode != SUB && opcode != MUL && opcode != SDIV // 检查操作码
-                && opcode != SREM && opcode != ASHR) { // 仅支持整数算术
+                && opcode != SREM && opcode != AND && opcode != ASHR) { // 仅支持整数算术
             return null; // 不支持返回空
         } // 结束操作码判断
         Integer a = asI32(left); // 读取左操作数
@@ -80,6 +81,7 @@ public final class IntFold { // 纯整数常量求值
         if (opcode == ADD) return ConstantInt.i32(a + b); // 低三十二位加法
         if (opcode == SUB) return ConstantInt.i32(a - b); // 低三十二位减法
         if (opcode == MUL) return ConstantInt.i32(a * b); // 低三十二位乘法
+        if (opcode == AND) return ConstantInt.i32(a & b);
         if (opcode == ASHR) { // 处理算术右移
             if (b < 0 || b > 31) return null; // 移位量越界
             return ConstantInt.i32(a >> b); // 按位算术右移
@@ -125,6 +127,6 @@ public final class IntFold { // 纯整数常量求值
 
     public static boolean isFoldedOpcode(Instruction.Opcode opcode) { // 判断可折叠操作
         return opcode == ADD || opcode == SUB || opcode == MUL // 判断基础算术
-                || opcode == SDIV || opcode == SREM || opcode == ASHR; // 整数算术白名单
+                || opcode == SDIV || opcode == SREM || opcode == AND || opcode == ASHR; // 整数算术白名单
     } // 结束折叠判断
 } // 结束求值工具

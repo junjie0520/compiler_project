@@ -43,7 +43,7 @@ public final class IRBuilder {
 
     public Instruction createBinary(Instruction.Opcode opcode, Value left, Value right) {
         switch (opcode) { // 检查算术操作码
-            case ADD, SUB, MUL, SDIV, SREM, ASHR -> { } // 允许算术右移
+            case ADD, SUB, MUL, SDIV, SREM, AND, ASHR -> { } // 允许算术右移
             default -> throw new IllegalArgumentException("expected an integer arithmetic opcode"); // 拒绝其他操作
         }
         IRType type = (opcode == MUL || opcode == ASHR) && left.type() == I64 ? I64 : I32;

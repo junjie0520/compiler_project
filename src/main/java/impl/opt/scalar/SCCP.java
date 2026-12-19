@@ -275,7 +275,7 @@ public final class SCCP { // 稀疏条件常量传播
 
         private static boolean rewritable(Instruction.Opcode opcode) { // 判断可替换操作
             return switch (opcode) { // 白名单枚举
-                case ADD, SUB, MUL, SDIV, SREM, ASHR, ICMP, ZEXT, PHI -> true; // 纯标量指令
+                case ADD, SUB, MUL, SDIV, SREM, AND, ASHR, ICMP, ZEXT, PHI -> true; // 纯标量指令
                 default -> false; // 其余保留
             }; // 结束白名单判断
         } // 结束可替换判断

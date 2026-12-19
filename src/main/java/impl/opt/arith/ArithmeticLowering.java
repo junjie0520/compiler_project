@@ -19,12 +19,18 @@ import java.util.List; // 列表接口
 import static impl.ir.IRType.Scalar.I32; // 三十二位整型
 
 public final class ArithmeticLowering { // 常量除法与取模改写
+    private static final int MAX_SMALL_LEAF_INSTRUCTIONS = 5;
+
     private enum Rule { // 改写规则
         CONST, IDENTITY, ZERO, NEGATE, RANGE_IDENT, RANGE_MOD, POW2_DIV, POW2_REM, MAGIC_DIV, MAGIC_REM, CONSTANT_POWER
     } // 结束规则定义
 
     private record Rewrite(Instruction old, Rule rule, Value replacement, // 改写计划
-                           int immediate, int shift, long magnitude) {} // 除数或指数、移位量与绝对值
+                           int immediate, int shift, long magnitude, boolean nonnegative) {
+        Rewrite(Instruction old, Rule rule, Value replacement, int immediate, int shift, long magnitude) {
+            this(old, rule, replacement, immediate, shift, magnitude, false);
+        }
+    } // 除数或指数、移位量与绝对值
 
     public boolean run(IRModule module) { // 遍历模块函数
         boolean changed = false; // 记录总体变化
@@ -49,6 +55,9 @@ public final class ArithmeticLowering { // 常量除法与取模改写
         RangeAnalysis ranges = new RangeAnalysis(function); // 创建范围分析
         List<LoopInfo.Loop> loops = null;
         DominatorTree dominators = null;
+        boolean smallLeaf = function.blocks().size() == 1
+                && function.entry().instructions().size() <= MAX_SMALL_LEAF_INSTRUCTIONS
+                && function.entry().instructions().stream().noneMatch(i -> i.opcode() == Instruction.Opcode.CALL);
         for (BasicBlock block : List.copyOf(function.blocks())) { // 遍历块快照
             for (Instruction instruction : List.copyOf(block.instructions())) { // 遍历指令快照
                 if (instruction.parent() == null) continue; // 跳过已删指令
@@ -90,35 +99,45 @@ public final class ArithmeticLowering { // 常量除法与取模改写
                 } // 结束负一处理
                 if (divisor == Integer.MIN_VALUE) continue; // 最小负数路径保留
                 long magnitude = Math.abs((long) divisor); // 计算除数绝对值
-                if (remainder && divisor > 1) { // 正除数的取模优化
-                    RangeAnalysis.Interval range = ranges.rangeAt(left, instruction); // 查询被除数范围
-                    if (range.lo() >= 0 && range.hi() < magnitude) { // 范围小于除数
-                        plans.add(new Rewrite(instruction, Rule.RANGE_IDENT, null, divisor, -1, magnitude)); // 取模变为恒等
-                        continue; // 继续下一条
-                    } // 结束恒等判断
-                    if (range.lo() >= 0 && range.hi() < 2L * magnitude) { // 范围小于两倍除数
-                        plans.add(new Rewrite(instruction, Rule.RANGE_MOD, null, divisor, -1, magnitude)); // 比较减法实现
-                        continue; // 继续下一条
-                    } // 结束比较减法判断
-                } // 结束有界取模
+                RangeAnalysis.Interval range = ranges.rangeAt(left, instruction);
+                boolean nonnegative = range.lo() >= 0;
+                if (nonnegative && range.hi() < magnitude) {
+                    plans.add(new Rewrite(instruction, remainder ? Rule.RANGE_IDENT : Rule.ZERO,
+                            null, divisor, -1, magnitude));
+                    continue;
+                }
+                if (remainder && nonnegative && range.hi() < 2L * magnitude
+                        && (magnitude & (magnitude - 1)) != 0) {
+                    plans.add(new Rewrite(instruction, Rule.RANGE_MOD, null, (int) magnitude, -1, magnitude));
+                    continue;
+                }
                 if ((magnitude & (magnitude - 1)) == 0) { // 绝对值为二次幂
                     int shift = Long.numberOfTrailingZeros(magnitude); // 计算移位量
                     if (shift >= 1 && shift <= 30) { // 允许的移位范围
                         Rule rule = remainder ? Rule.POW2_REM : Rule.POW2_DIV; // 选择商或余数
-                        plans.add(new Rewrite(instruction, rule, null, divisor, shift, magnitude)); // 记录二次幂改写
+                        plans.add(new Rewrite(instruction, rule, null, divisor, shift, magnitude, nonnegative)); // 记录二次幂改写
                     } // 结束移位范围判断
                 } else {
+                    if (remainder && smallLeaf && returnsComputedRemainder(instruction, block)) continue;
                     if (loops == null) {
                         loops = new LoopInfo(function).loops();
                         dominators = new DominatorTree(new CFGraph(function));
                     }
                     if (!profitableMagicBlock(block, loops, dominators)) continue;
                     Rule rule = remainder ? Rule.MAGIC_REM : Rule.MAGIC_DIV;
-                    plans.add(new Rewrite(instruction, rule, null, divisor, -1, magnitude));
+                    plans.add(new Rewrite(instruction, rule, null, divisor, -1, magnitude, nonnegative));
                 } // 结束二次幂处理
             } // 结束指令遍历
         } // 结束块遍历
     } // 结束计划收集
+
+    private static boolean returnsComputedRemainder(Instruction remainder, BasicBlock block) {
+        // Keep a short scalar helper compact when its last computation is a remainder.
+        Instruction exit = block.terminator();
+        return remainder.operand(0) instanceof Instruction && remainder.uses().size() == 1
+                && exit != null && exit.opcode() == Instruction.Opcode.RET && exit.operandCount() == 1
+                && exit.operand(0) == remainder;
+    }
 
     private static boolean profitableMagicBlock(BasicBlock block, List<LoopInfo.Loop> loops,
                                                 DominatorTree dominators) {
@@ -171,8 +190,10 @@ public final class ArithmeticLowering { // 常量除法与取模改写
         Value high = builder.createBinary(Instruction.Opcode.ASHR, product, new WideConstantInt(division.signedShift()));
         Value quotient = builder.createTrunc(high);
         // Rounding the reciprocal up makes the signed shift round negative quotients one below truncation.
-        Value signMask = builder.createBinary(Instruction.Opcode.ASHR, x, ConstantInt.i32(31));
-        quotient = builder.createBinary(Instruction.Opcode.SUB, quotient, signMask);
+        if (!rewrite.nonnegative()) {
+            Value signMask = builder.createBinary(Instruction.Opcode.ASHR, x, ConstantInt.i32(31));
+            quotient = builder.createBinary(Instruction.Opcode.SUB, quotient, signMask);
+        }
         if (rewrite.rule() == Rule.MAGIC_REM) {
             Value multiple = builder.createBinary(Instruction.Opcode.MUL, quotient, ConstantInt.i32((int) division.magnitude()));
             return builder.createBinary(Instruction.Opcode.SUB, x, multiple);
@@ -216,7 +237,8 @@ public final class ArithmeticLowering { // 常量除法与取模改写
 
     private static Value buildPow2Divide(Function function, Instruction old, Rewrite plan) { // 生成二次幂除法
         IRBuilder builder = builderBefore(function, old); // 创建前置构造器
-        Value quotient = buildAbsQuotient(builder, old.operand(0), plan); // 生成绝对商
+        Value biased = biasForTruncation(builder, old.operand(0), plan);
+        Value quotient = builder.createBinary(Instruction.Opcode.ASHR, biased, ConstantInt.i32(plan.shift()));
         if (plan.immediate() > 0) return quotient; // 正除数直接使用
         Value zero = ConstantInt.i32(0); // 生成零常量
         return builder.createBinary(Instruction.Opcode.SUB, zero, quotient); // 负除数取反商
@@ -224,20 +246,22 @@ public final class ArithmeticLowering { // 常量除法与取模改写
 
     private static Value buildPow2Remainder(Function function, Instruction old, Rewrite plan) { // 生成二次幂取模
         IRBuilder builder = builderBefore(function, old); // 创建前置构造器
-        Value quotient = buildAbsQuotient(builder, old.operand(0), plan); // 生成绝对商
-        Value product = builder.createBinary(Instruction.Opcode.MUL, // 计算商乘绝对值
-                quotient, ConstantInt.i32((int) plan.magnitude())); // 乘数为绝对值
-        return builder.createBinary(Instruction.Opcode.SUB, old.operand(0), product); // 返回余数
-    } // 结束二次幂取模生成
+        if (plan.nonnegative()) {
+            return builder.createBinary(Instruction.Opcode.AND, old.operand(0),
+                    ConstantInt.i32((int) plan.magnitude() - 1));
+        }
+        Value x = old.operand(0);
+        Value biased = biasForTruncation(builder, x, plan);
+        // Clearing the low bits gives trunc(x / |d|) * |d| without a shift and multiply.
+        Value multiple = builder.createBinary(Instruction.Opcode.AND, biased, ConstantInt.i32(-(int) plan.magnitude()));
+        return builder.createBinary(Instruction.Opcode.SUB, x, multiple);
+    }
 
-    private static Value buildAbsQuotient(IRBuilder builder, Value x, Rewrite plan) { // 生成向零截断绝对商
-        Value negative = builder.createICmp(Instruction.Predicate.SLT, // 判断被除数负数
-                x, ConstantInt.i32(0)); // 与零比较
-        Value bit = builder.createZExt(negative); // 布尔转整数
-        Value bias = builder.createBinary(Instruction.Opcode.MUL, // 计算偏置量
-                bit, ConstantInt.i32((int) (plan.magnitude() - 1))); // 负值加绝对值减一
-        Value biased = builder.createBinary(Instruction.Opcode.ADD, x, bias); // 修正负数
-        return builder.createBinary(Instruction.Opcode.ASHR, // 算术右移求商
-                biased, ConstantInt.i32(plan.shift())); // 右移指定位数
-    } // 结束绝对商生成
+    private static Value biasForTruncation(IRBuilder builder, Value x, Rewrite plan) {
+        if (plan.nonnegative()) return x;
+        // Arithmetic shift rounds down. Add |d|-1 only to negative dividends to round toward zero.
+        Value signMask = builder.createBinary(Instruction.Opcode.ASHR, x, ConstantInt.i32(31));
+        Value bias = builder.createBinary(Instruction.Opcode.AND, signMask, ConstantInt.i32((int) plan.magnitude() - 1));
+        return builder.createBinary(Instruction.Opcode.ADD, x, bias);
+    }
 } // 结束算术下探

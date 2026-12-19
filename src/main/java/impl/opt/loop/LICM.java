@@ -3,10 +3,12 @@ package impl.opt.loop;
 import impl.analysis.CFGraph;
 import impl.analysis.DominatorTree;
 import impl.ir.BasicBlock;
+import impl.ir.ConstantInt;
 import impl.ir.Function;
 import impl.ir.GlobalVariable;
 import impl.ir.IREditor;
 import impl.ir.IRModule;
+import impl.ir.IRType;
 import impl.ir.Instruction;
 import impl.ir.Use;
 import impl.opt.loop.LoopInfo.Loop;
@@ -94,11 +96,36 @@ public final class LICM {
 
     private static boolean canSpeculate(Instruction instruction, boolean stableMemory) {
         return switch (instruction.opcode()) {
-            case ADD, SUB, MUL, ICMP, ZEXT, GEP -> true;
+            case ADD, SUB, MUL, ICMP, ZEXT -> true;
+            case GEP -> !foldsIntoScalarMemoryAccess((Instruction.Gep) instruction);
             case LOAD -> stableMemory && instruction.type() == I32
                     && instruction.operand(0) instanceof GlobalVariable global && global.storedType() == I32;
             default -> false;
         };
+    }
+
+    /** A fixed displacement or [base + 4 * index] can stay in an x86 scalar memory operand. */
+    private static boolean foldsIntoScalarMemoryAccess(Instruction.Gep gep) {
+        boolean constantOffset = true;
+        for (int i = 1; i < gep.operandCount(); i++) {
+            if (!(gep.operand(i) instanceof ConstantInt)) {
+                constantOffset = false;
+                break;
+            }
+        }
+        boolean scaledIndex = gep.sourceType() instanceof IRType.Array array && array.element() == I32
+                && gep.operandCount() == 3 && gep.operand(1) instanceof ConstantInt baseIndex && baseIndex.value() == 0;
+        if (!constantOffset && !scaledIndex) return false;
+
+        // Keep reusable row addresses eligible for hoisting when another GEP consumes them.
+        for (Use use : gep.uses()) {
+            Instruction user = use.user();
+            boolean load = user.opcode() == Instruction.Opcode.LOAD && use.index() == 0 && user.type() == I32;
+            boolean store = user.opcode() == Instruction.Opcode.STORE && use.index() == 1
+                    && user.operand(0).type() == I32;
+            if (!load && !store) return false;
+        }
+        return true;
     }
 
     private static boolean hasNoStoresOrCalls(Loop loop) {

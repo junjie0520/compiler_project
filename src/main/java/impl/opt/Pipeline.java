@@ -50,7 +50,11 @@ public final class Pipeline { // 优化流水线入口
         if (enabled.contains("memory")) changed |= runMemory(module); // 访存转发与死存储
         if (enabled.contains("cfg")) changed |= runCfg(module); // 访存改写后的控制流清理
         if (enabled.contains("global")) changed |= new GlobalPromotion().run(module); // 全局标量提升
-        if (enabled.contains("loop")) changed |= runLoop(module); // 循环优化组
+        if (enabled.contains("loop") && runLoop(module)) {
+            changed = true;
+            // 展开后相邻迭代位于同一块，原来跨迭代的写后读现在可以直接转发。
+            if (enabled.contains("memory")) runMemory(module);
+        }
         if (enabled.contains("arith")) changed |= new ArithmeticLowering().run(module); // 算术下探
         boolean cleanup = enabled.contains("call") || enabled.contains("memory")
                 || enabled.contains("global") || enabled.contains("loop")

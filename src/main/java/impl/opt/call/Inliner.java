@@ -209,7 +209,7 @@ public final class Inliner {
                                                 Map<Value, Value> map,
                                                 Map<BasicBlock, BasicBlock> blockMap) {
         return switch (instruction.opcode()) {
-            case ADD, SUB, MUL, SDIV, SREM, ASHR ->
+            case ADD, SUB, MUL, SDIV, SREM, AND, ASHR ->
                     builder.createBinary(instruction.opcode(),
                             mapValue(instruction.operand(0), map),
                             mapValue(instruction.operand(1), map));

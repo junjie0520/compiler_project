@@ -21,6 +21,7 @@ public final class DivisionTest { // 除法与取模测试
         testPlanClassification(); // 除数分类测试
         testPlanArithmetic(); // 参考商余测试
         testLoweringBasic(); // 基础改写测试
+        testShortLeafRemainderCost();
         testChainedRewrite(); // 链式改写测试
         testLoweringBounded(); // 有界取模测试
         testLoweringNegOneProof(); // 负一证明测试
@@ -145,23 +146,23 @@ public final class DivisionTest { // 除法与取模测试
         check(div8Value instanceof Instruction q && q.opcode() == Instruction.Opcode.ASHR, // 商为右移
                 "div8 becomes ashr"); // 检查商结构
         check(count(div8, Instruction.Opcode.SDIV) == 0, "div8 sdiv removed"); // 除法已移除
-        check(count(div8, Instruction.Opcode.ICMP) == 1 // 一个比较
-                && count(div8, Instruction.Opcode.ZEXT) == 1 // 一个扩展
-                && count(div8, Instruction.Opcode.MUL) == 1 // 一个乘法
+        check(count(div8, Instruction.Opcode.AND) == 1
+                && count(div8, Instruction.Opcode.MUL) == 0
                 && count(div8, Instruction.Opcode.ADD) == 1 // 一个加法
-                && count(div8, Instruction.Opcode.ASHR) == 1, "div8 expansion complete"); // 检查展开
+                && count(div8, Instruction.Opcode.ASHR) == 2, "div8 uses sign bias and quotient shift");
         Value rem8Value = retOf(rem8); // 读取模八结果
         check(rem8Value instanceof Instruction r && r.opcode() == Instruction.Opcode.SUB, // 余数为减法
                 "rem8 becomes sub"); // 检查余数结构
         check(count(rem8, Instruction.Opcode.SREM) == 0, "rem8 srem removed"); // 取模已移除
         check(count(rem8, Instruction.Opcode.ASHR) == 1 // 一个右移
-                && count(rem8, Instruction.Opcode.MUL) == 2 // 两个乘法
+                && count(rem8, Instruction.Opcode.AND) == 2
+                && count(rem8, Instruction.Opcode.MUL) == 0
                 && count(rem8, Instruction.Opcode.SUB) == 1, "rem8 expansion complete"); // 检查展开
         Value divNegValue = retOf(divNeg8); // 读取负八商
         check(divNegValue instanceof Instruction neg && neg.opcode() == Instruction.Opcode.SUB // 商取反
                 && neg.operand(0) instanceof ConstantInt zero && zero.value() == 0, // 零减商
                 "divNeg8 negates quotient"); // 检查负除数
-        check(count(divNeg8, Instruction.Opcode.ASHR) == 1, "divNeg8 has ashr"); // 检查右移
+        check(count(divNeg8, Instruction.Opcode.ASHR) == 2, "divNeg8 uses sign bias and quotient shift");
         Value remNegValue = retOf(remNeg8); // 读取负八余数
         check(remNegValue instanceof Instruction negRem && negRem.opcode() == Instruction.Opcode.SUB, // 余数减法
                 "remNeg8 becomes sub"); // 检查负除数取模
@@ -180,6 +181,30 @@ public final class DivisionTest { // 除法与取模测试
                 "int min divisor preserved"); // 检查保留
         check(!new ArithmeticLowering().run(module), "lowering idempotent"); // 幂等检查
     } // 结束基础改写测试
+
+    private static void testShortLeafRemainderCost() {
+        IRModule module = new IRModule();
+        Function remainder = returningComputedArithmetic(module, "shortRem", Instruction.Opcode.SREM, 97);
+        Function pow2 = returningComputedArithmetic(module, "shortPow2", Instruction.Opcode.SREM, 8);
+        Function quotient = returningComputedArithmetic(module, "shortDiv", Instruction.Opcode.SDIV, 97);
+        check(new ArithmeticLowering().run(module), "power-of-two remainder and general quotient still lower");
+        check(count(remainder, Instruction.Opcode.SREM) == 1 && count(remainder, Instruction.Opcode.SEXT) == 0,
+                "keep a wide remainder out of short leaf functions that return it directly");
+        check(count(pow2, Instruction.Opcode.SREM) == 0 && count(pow2, Instruction.Opcode.ASHR) == 1,
+                "keep the compact power-of-two rule enabled in short leaves");
+        check(count(quotient, Instruction.Opcode.SDIV) == 0 && count(quotient, Instruction.Opcode.SEXT) == 1,
+                "the short remainder policy does not apply to quotients");
+    }
+
+    private static Function returningComputedArithmetic(IRModule module, String name,
+                                                        Instruction.Opcode opcode, int divisor) {
+        Function function = module.addFunction(name, I32, List.of(I32));
+        IRBuilder builder = new IRBuilder(function);
+        builder.positionAtEnd(function.addBlock("entry"));
+        Value input = builder.createBinary(Instruction.Opcode.ADD, function.parameters().get(0), ConstantInt.i32(7));
+        builder.createRet(builder.createBinary(opcode, input, ConstantInt.i32(divisor)));
+        return function;
+    }
 
     private static void testChainedRewrite() { // 测试链式恒等改写
         IRModule module = new IRModule(); // 新建模块

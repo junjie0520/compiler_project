@@ -50,7 +50,7 @@ public final class InstCombine { // 局部整数指令化简
 
     private static ConstantInt foldConstant(Instruction instruction) { // 求值常量表达式
         return switch (instruction.opcode()) { // 按操作码分派
-            case ADD, SUB, MUL, SDIV, SREM, ASHR -> instruction.type().equals(I32) // 仅处理i32算术
+            case ADD, SUB, MUL, SDIV, SREM, AND, ASHR -> instruction.type().equals(I32) // 仅处理i32算术
                     ? IntFold.evaluateBinary(instruction.opcode(), instruction.operand(0), instruction.operand(1)) // 安全求值
                     : null; // 其他类型跳过
             case ICMP -> IntFold.evaluateCompare(((Instruction.Compare) instruction).predicate(), // 求值比较

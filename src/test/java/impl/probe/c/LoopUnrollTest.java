@@ -6,6 +6,7 @@ import impl.ir.GlobalVariable;
 import impl.ir.IRBuilder;
 import impl.ir.IRModule;
 import impl.ir.IRPrinter;
+import impl.ir.IRType;
 import impl.ir.Instruction;
 import impl.ir.PhiInst;
 import impl.ir.Value;
@@ -27,8 +28,12 @@ public final class LoopUnrollTest {
         Function sum = buildLoop(module, "sum", null, false, null, false);
         Function chain = buildLoop(module, "chain", null, true, null, false);
         Function memory = buildLoop(module, "mem", null, false, global, false);
+        GlobalVariable array = module.addGlobal("values", new IRType.Array(48, I32));
+        Function reduce = buildLoop(module, "reduce", 48, false, array, true);
         Function small = buildLoop(module, "small", 3, false, null, true);
         Function zero = buildLoop(module, "zero", 0, false, null, true);
+        Function exact = buildLoop(module, "exact", 48, true, null, true);
+        Function odd = buildLoop(module, "odd", 13, true, null, true);
         Function early = earlyReturn(module);
         IRPrinter printer = new IRPrinter();
         if (args[0].equals("before")) {
@@ -36,16 +41,31 @@ public final class LoopUnrollTest {
             return;
         }
 
-        int factor = Integer.parseInt(args[0]);
+        boolean adaptive = args[0].equals("adaptive");
+        int factor = adaptive ? 4 : Integer.parseInt(args[0]);
         BasicBlock oldSumHeader = new LoopInfo(sum).loops().get(0).header();
         Instruction oldEarlyBranch = early.blocks().get(1).terminator();
-        LoopUnroll pass = new LoopUnroll(factor);
+        LoopUnroll pass = adaptive ? new LoopUnroll() : new LoopUnroll(factor);
         check(pass.run(module), "expected loop transformations");
         check(new LoopInfo(sum).loops().size() == 2 && sum.blocks().contains(oldSumHeader), "retain a remainder loop");
         check(sum.blocks().stream().anyMatch(block -> block.nameHint().endsWith(".unroll.body")
-                && block.instructions().size() == 2 * factor + 1), "clone the requested number of iterations");
+                && block.instructions().stream().filter(i -> i.opcode() == ADD).count() == 2 * factor
+                && ((Instruction.Branch) block.terminator()).targets().get(0) == block),
+                "clone the requested number of iterations and test at the bottom");
         check(new LoopInfo(chain).loops().size() == 2 && new LoopInfo(memory).loops().size() == 2,
                 "unroll loops with multiple states and ordered memory");
+        int memoryFactor = adaptive ? 2 : factor;
+        check(memory.blocks().stream().anyMatch(block -> block.nameHint().endsWith(".unroll.body")
+                && block.instructions().stream().filter(i -> i.opcode() == Instruction.Opcode.STORE).count() == memoryFactor),
+                "limit adaptive expansion of memory loops");
+        int readFactor = adaptive ? 8 : factor;
+        BasicBlock group = new LoopInfo(reduce).loops().get(0).header();
+        check(group.instructions().stream().filter(inst -> inst instanceof Instruction.Gep gep
+                && gep.sourceType() == I32 && gep.operandCount() == 2).count() == readFactor - 1,
+                "reuse the first array address with element offsets for subsequent reads");
+        check(new LoopInfo(exact).loops().size() == 1 && new LoopInfo(exact).loops().get(0).members().size() == 1,
+                "a divisible constant bound needs only a rotated group loop");
+        check(new LoopInfo(odd).loops().size() == 2, "an odd bound still needs the tail");
         check(new LoopInfo(small).loops().isEmpty() && new LoopInfo(zero).loops().isEmpty(),
                 "fully unroll small constant and zero-trip loops");
         check(early.blocks().size() == 6 && early.blocks().get(1).terminator() == oldEarlyBranch,
@@ -72,7 +92,7 @@ public final class LoopUnrollTest {
             b.createBr(exit);
         }
         b.positionAtEnd(pre);
-        if (memory != null) b.createStore(i32(0), memory);
+        if (memory != null && memory.storedType() == I32) b.createStore(i32(0), memory);
         b.createBr(header);
         b.positionAtEnd(header);
         PhiInst i = b.createPhi(I32);
@@ -85,7 +105,9 @@ public final class LoopUnrollTest {
         Value next = b.createBinary(ADD, i, i32(1));
         Value accumulator = dependentSum ? b.createBinary(MUL, sum, i32(3)) : sum;
         Value addition = i;
-        if (memory != null) {
+        if (memory != null && memory.storedType() instanceof IRType.Array array) {
+            addition = b.createLoad(I32, b.createGep(array, memory, List.of(i32(0), i)));
+        } else if (memory != null) {
             Value previous = b.createLoad(I32, memory);
             addition = b.createBinary(ADD, previous, i);
             b.createStore(addition, memory);
